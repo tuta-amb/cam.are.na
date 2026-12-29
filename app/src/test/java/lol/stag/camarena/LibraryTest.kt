@@ -10,10 +10,11 @@ class LibraryTest {
 
     @Test fun onlyFormatsAreNaRefusesAreUnselectable() {
         fun of(name: String, mime: String) = Media(1, "content://fake/1", "DCIM/", name, mime, 1, 0, 1)
-        for ((name, mime) in listOf("a.jp2" to "image/jp2", "a.tga" to "image/x-tga", "a.ppm" to "image/x-portable-pixmap", "a.qoi" to "application/octet-stream", "a.TGA" to "image/*"))
+        for ((name, mime) in listOf("a.jp2" to "image/jp2", "a.tga" to "image/x-tga", "a.ppm" to "image/x-portable-pixmap", "a.qoi" to "application/octet-stream", "a.TGA" to "image/*",
+            "a.cr2" to "image/x-canon-cr2", "a.cr3" to "image/x-canon-cr3", "a.nef" to "image/x-nikon-nef", "a.arw" to "image/x-sony-arw", "a.raf" to "image/x-fuji-raf", "a.RW2" to "image/*"))
             assertTrue(name, of(name, mime).refused)
         for ((name, mime) in listOf("a.jpg" to "image/jpeg", "a.bmp" to "image/bmp", "a.tif" to "image/tiff", "a.dng" to "image/x-adobe-dng",
-            "a.heic" to "image/heic", "a.ico" to "image/x-icon", "a.mp4" to "video/mp4", "a.cr2" to "image/x-canon-cr2", "no-extension" to "image/*"))
+            "a.heic" to "image/heic", "a.ico" to "image/x-icon", "a.mp4" to "video/mp4", "no-extension" to "image/*"))
             assertFalse(name, of(name, mime).refused)
     }
 

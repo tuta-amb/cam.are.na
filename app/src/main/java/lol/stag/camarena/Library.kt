@@ -35,8 +35,12 @@ internal data class Media(
 }
 
 private val REFUSED_TYPES = setOf("image/jp2", "image/x-tga", "image/x-targa", "image/tga",
-    "image/x-portable-pixmap", "image/qoi", "image/x-qoi")
-private val REFUSED_EXTENSIONS = setOf("jp2", "tga", "ppm", "qoi")
+    "image/x-portable-pixmap", "image/qoi", "image/x-qoi",
+    // Camera raws other than DNG.
+    "image/x-canon-cr2", "image/x-canon-cr3", "image/x-nikon-nef", "image/x-nikon-nrw", "image/x-sony-arw", "image/x-fuji-raf",
+    "image/x-olympus-orf", "image/x-panasonic-rw2", "image/x-panasonic-raw", "image/x-pentax-pef", "image/x-samsung-srw")
+private val REFUSED_EXTENSIONS = setOf("jp2", "tga", "ppm", "qoi",
+    "cr2", "cr3", "nef", "nrw", "arw", "raf", "orf", "rw2", "pef", "srw")
 
 internal data class Edition(val media: Media, val label: String?, val cover: Boolean = false)
 internal data class Stack(val editions: List<Edition>) {

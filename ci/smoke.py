@@ -54,6 +54,16 @@ def shot(name):
     (DEST / f'{name}.png').write_bytes(image)
 
 
+def failure(kind, exc, trace):
+    try:
+        shot('failure')
+    except (OSError, subprocess.SubprocessError, AssertionError):
+        pass
+    sys.__excepthook__(kind, exc, trace)
+
+
+sys.excepthook = failure
+
 def launch(pkg):
     adb('shell','am','start','-W','-n',f'{pkg}/lol.stag.camarena.MainActivity')
 
@@ -87,9 +97,7 @@ else:
         adb('shell','pm','grant',pkg,'android.permission.' + permission)
     launch(pkg)
     node('Camera')
-    tap('Appearance'); tap('Dark'); node('Black (OLED)')
-    switch = next(n for n in nodes() if n.get('class') == 'android.widget.Switch')
-    adb('shell', 'input', 'tap', *map(str, point(switch)))
+    tap('Appearance'); tap('Dark'); tap('Black (OLED)')
     adb('shell','input','keyevent','4')
     node('Collections'); shot('02-collections')
     tap('All'); node('Date range'); shot('03-all')

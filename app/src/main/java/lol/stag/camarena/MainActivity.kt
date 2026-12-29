@@ -21,6 +21,7 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -29,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -429,8 +431,9 @@ internal class MainActivity : ComponentActivity() {
                     SegmentedButton(selected = theme == i, onClick = { setTheme(i) }, shape = SegmentedButtonDefaults.itemShape(i, 3)) { Text(name) }
                 }
             }
-            Row(Modifier.fillMaxWidth().padding(top = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Black (OLED)", Modifier.weight(1f)); Switch(oled, setOled)
+            Row(Modifier.fillMaxWidth().padding(top = 16.dp).toggleable(oled, role = Role.Switch, onValueChange = setOled),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Black (OLED)", Modifier.weight(1f)); Switch(oled, onCheckedChange = null)
             }
         }
     }

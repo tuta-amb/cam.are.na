@@ -1,0 +1,16 @@
+<resources>
+    <style name="Theme.Cam" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:isLightTheme">false</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:dialogTheme">@style/Theme.Cam.Dialog</item>
+        <item name="android:alertDialogTheme">@style/Theme.Cam.Alert</item>
+    </style>
+    <style name="Theme.Cam.Dialog" parent="@android:style/Theme.Material.Dialog">
+        <item name="android:isLightTheme">false</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+    <style name="Theme.Cam.Alert" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:isLightTheme">false</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>

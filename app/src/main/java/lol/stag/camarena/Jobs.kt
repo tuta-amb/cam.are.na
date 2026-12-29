@@ -175,7 +175,7 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
 
 internal class CamApp : Application() {
     val auth by lazy { Auth(this) }
-    val arena by lazy { Arena(auth) }
+    val arena by lazy { Arena(auth, cacheDir) }
     val db by lazy { JobDb(this) }
     val settings by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
     val store = MutableStateFlow(0L)

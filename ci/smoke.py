@@ -106,7 +106,7 @@ else:
     tap('Delete forever'); node('This can\'t be undone'); shot('09-delete-confirm')
     tap('Cancel')
 
-    tap('Back'); tap('Account'); tap('Uploaded history'); node('2 saved paths'); shot('10-uploaded-history')
+    tap('Back'); tap('Back'); node('Collections'); tap('Account'); tap('Uploaded history'); node('2 saved paths'); shot('10-uploaded-history')
     adb('shell','input','keyevent','4')
     tap('All'); tap('More'); tap('Show already uploaded'); adb('shell','input','keyevent','4')
     tap(labels[0]); tap('PXL_20261208_170208114.jpg')

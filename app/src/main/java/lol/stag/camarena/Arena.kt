@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -182,7 +183,7 @@ internal fun parseBlock(o: JSONObject): Block {
     return Block(o.getLong("id"), o.getString("state"), type, original)
 }
 
-internal class Arena(private val auth: Auth) {
+internal class Arena(private val auth: Auth, private val previewCache: File) {
     private val readGate = Mutex()
     private val writeGate = Mutex()
     private val blocked = mutableMapOf<String, Long>()
@@ -268,7 +269,7 @@ internal class Arena(private val auth: Auth) {
         Channel(102, "street", "street", "alex", 342, "public"), Channel(103, "film scans", "film-scans", "alex", 86, "closed"),
         Channel(104, "skies", "skies", "alex", 233, "public"))
     suspend fun presign(items: List<Media>, onWait: (Long) -> Unit): List<Ticket> {
-        if (BuildConfig.DEMO) return items.map { Ticket("", "fixture", it.uploadMime) }
+        if (BuildConfig.DEMO) return items.map { Ticket("", "cam-fixture-${it.id}", it.uploadMime) }
         val files = JSONArray(items.map { JSONObject().put("filename", it.uploadName).put("content_type", it.uploadMime) })
         val list = request("/uploads/presign", JSONObject().put("files", files), onWait, units = items.size).getJSONArray("files")
         if (list.length() != items.size) throw IOException("Upload could not start")
@@ -276,8 +277,8 @@ internal class Arena(private val auth: Auth) {
     }
     suspend fun put(ticket: Ticket, size: Long, read: () -> InputStream, progress: (Long) -> Unit) = withContext(Dispatchers.IO) {
         if (BuildConfig.DEMO) {
-            val data = read().use { it.readBytes() }
-            check(data.size.toLong() == size)
+            val stored = File(previewCache, ticket.key)
+            stored.outputStream().use { file -> read().use { check(it.copyTo(file) == size) } }
             repeat(30) { i -> delay(200); progress(size * (i + 1) / 30) }
             return@withContext
         }
@@ -293,8 +294,9 @@ internal class Arena(private val auth: Auth) {
         .put("value", source).put("title", item.title).put("description", item.description())
         .put("metadata", JSONObject().put("relative_path", item.path).put("cam_upload_id", marker))
         .put("channels", JSONArray().put(JSONObject().put("id", channel.id))), onWait, beforePost = beforePost, refused = refused))
-    suspend fun block(id: Long, onWait: (Long) -> Unit) = try { parseBlock(request("/blocks/$id", onWait = onWait)) }
-    catch (e: HttpError) { if (e.status != 404) throw e else throw HttpError(404, null, missingBlock = true) }
+    suspend fun block(id: Long, onWait: (Long) -> Unit) = try {
+        if (BuildConfig.DEMO) Block(id, "available", "Image") else parseBlock(request("/blocks/$id", onWait = onWait))
+    } catch (e: HttpError) { if (e.status != 404) throw e else throw HttpError(404, null, missingBlock = true) }
     private suspend fun find(path: String, maxPages: Int, wait: (Long) -> Unit, match: (JSONObject) -> Boolean): JSONObject? {
         for (page in 1..maxPages) {
             if (page > 1) delay(300)
@@ -316,8 +318,11 @@ internal class Arena(private val auth: Auth) {
         find("/blocks/$block/connections", 3, wait) { it.optLong("id") == channel } != null
     suspend fun sameOriginal(block: Block, size: Long, local: () -> InputStream, onProgress: (Long) -> Unit = {}): Boolean = withContext(Dispatchers.IO) {
         if (BuildConfig.DEMO) {
-            for (step in 1..10) { delay(120); onProgress(size * step / 10) }
-            return@withContext true
+            delay(2400)
+            val stored = File(previewCache, "cam-fixture-${block.id}")
+            return@withContext stored.isFile && stored.inputStream().use { remote ->
+                local().use { source -> originalsMatch(source, remote, size, onProgress) }
+            }
         }
         val url = block.original ?: return@withContext false
         try {

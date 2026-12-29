@@ -159,21 +159,28 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
             Header(if (selection.isNotEmpty()) "${selection.size} selected" else title, if (album != null) ({ open(null) }) else null) {
-                if (album == null && selection.isEmpty()) {
+                val home = album == null && selection.isEmpty()
+                if (home) {
                     if (hasJob) Tool(R.drawable.ic_upload, "Last upload", job)
-                    Tool(R.drawable.ic_palette, "Appearance") { sheet("appearance") }
-                    Tool(R.drawable.ic_account, "Account") { sheet("account") }
                 } else {
-                    if (album != null && selection.isNotEmpty()) Tool(R.drawable.ic_select_all, "Select all") { anchor = null; select(selection + addRange(stacks, 0, stacks.lastIndex)) }
-                    if (selection.isNotEmpty()) Tool(R.drawable.ic_deselect, "Deselect all") { anchor = null; select(emptySet()) }
                     if (album != null) Tool(R.drawable.ic_date, "Date range") { dates = true }
                 }
-                if (permission) Box {
+                if (permission || home) Box {
                     Tool(R.drawable.ic_more, "More") { menu = true }
                     DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("Show already uploaded") }, onClick = { setShowUploaded(!showUploaded) },
-                            trailingIcon = { Switch(showUploaded, setShowUploaded) })
-                        if (android.os.Build.VERSION.SDK_INT >= 34) DropdownMenuItem(text = { Text("Photo access") }, onClick = { menu = false; ask() })
+                        if (selection.isNotEmpty()) {
+                            if (album != null) DropdownMenuItem(text = { Text("Select all") }, onClick = { menu = false; anchor = null; select(selection + addRange(stacks, 0, stacks.lastIndex)) })
+                            DropdownMenuItem(text = { Text("Deselect all") }, onClick = { menu = false; anchor = null; select(emptySet()) })
+                        }
+                        if (permission) {
+                            DropdownMenuItem(text = { Text("Show already uploaded") }, onClick = { setShowUploaded(!showUploaded) },
+                                trailingIcon = { Switch(showUploaded, setShowUploaded) })
+                            if (android.os.Build.VERSION.SDK_INT >= 34) DropdownMenuItem(text = { Text("Photo access") }, onClick = { menu = false; ask() })
+                        }
+                        if (home) {
+                            DropdownMenuItem(text = { Text("Appearance") }, onClick = { menu = false; sheet("appearance") })
+                            DropdownMenuItem(text = { Text("Account") }, onClick = { menu = false; sheet("account") })
+                        }
                     }
                 }
             }

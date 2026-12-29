@@ -168,7 +168,7 @@ internal class MainActivity : ComponentActivity() {
                     if (result.resultCode == Activity.RESULT_OK) {
                         val chunk = app.db.removeChunk(true)
                         app.db.concludeChunk(state.batch, chunk.map { it.media.id }, request)
-                    } else app.db.recoverRemoval(state.batch, request, emptyList(), keepPending = false)
+                    } else app.db.recoverRemoval(state.batch, request, emptyList())
                 }
                 if (result.resultCode != Activity.RESULT_OK) app.removalGrant = null
                 scan++; app.changed()
@@ -449,10 +449,10 @@ internal class MainActivity : ComponentActivity() {
                     scope.launch {
                         app.removalGrant = null
                         removalRequest = null
-                        withContext(Dispatchers.IO) { app.db.recoverRemoval(state.operation.batch, state.operation.request, state.completed, keepPending = false) }
+                        val recovered = withContext(Dispatchers.IO) { app.db.recoverRemoval(state.operation.batch, state.operation.request, state.completed) }
                         interrupted = null
                         scan++; app.changed()
-                        if (review) delete = DeletePlan(state.operation.permanent,
+                        if (review && recovered) delete = DeletePlan(state.operation.permanent,
                             state.remaining.filter { it.status == Status.SENT && it.verified },
                             state.remaining.filter { it.status == Status.BIG }, state.remaining.filter { it.status == Status.FAILED })
                     }

@@ -92,18 +92,18 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         db.execSQL("UPDATE removal SET done=done+?, skipped=skipped+?, request=''", arrayOf(removed.size, n - removed.size))
         db.execSQL("DELETE FROM remove_items WHERE inflight=1")
     }
-    fun recoverRemoval(batch: Long, request: String, completed: List<Long>, keepPending: Boolean) = tx { db ->
-        if (db.count("SELECT COUNT(*) FROM removal WHERE batch=? AND request=?", "$batch", request) != 1) return@tx
-        completed.forEach {
-            db.execSQL("UPDATE queue SET removed=1 WHERE id=? AND id IN (SELECT id FROM remove_items WHERE inflight=1)", arrayOf(it))
-            db.execSQL("DELETE FROM remove_items WHERE id=? AND inflight=1", arrayOf(it))
+    fun recoverRemoval(batch: Long, request: String, completed: List<Long>): Boolean {
+        var recovered = false
+        tx { db ->
+            if (db.count("SELECT COUNT(*) FROM removal WHERE batch=? AND request=?", "$batch", request) != 1) return@tx
+            completed.forEach {
+                db.execSQL("UPDATE queue SET removed=1 WHERE id=? AND id IN (SELECT id FROM remove_items WHERE inflight=1)", arrayOf(it))
+            }
+            db.delete("remove_items", null, null)
+            db.delete("removal", null, null)
+            recovered = true
         }
-        if (keepPending) {
-            db.execSQL("UPDATE remove_items SET inflight=0")
-            db.execSQL("UPDATE removal SET done=done+?, request=''", arrayOf(completed.size))
-        } else {
-            db.delete("remove_items", null, null); db.delete("removal", null, null)
-        }
+        return recovered
     }
     fun finishRemoval(batch: Long) = tx { db ->
         if (db.count("SELECT COUNT(*) FROM removal WHERE batch=?", "$batch") != 0) {
@@ -345,7 +345,10 @@ internal class UploadService : Service() {
                         creating = false
                         found
                     }
-                    blockId > 0 -> app.arena.block(blockId, wait)
+                    blockId > 0 -> {
+                        app.transfer.value = Transfer(m.id, m.bytes, finishing = true)
+                        app.arena.block(blockId, wait)
+                    }
                     else -> {
                         check(matchesMedia(this@UploadService, m))
                         val began = SystemClock.elapsedRealtime()

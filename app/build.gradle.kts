@@ -1,0 +1,47 @@
+plugins {
+    id("com.android.application") version "9.2.0"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.3.10"
+}
+android {
+    namespace = "lol.stag.camarena"
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
+    buildToolsVersion = "37.0.0"
+    defaultConfig {
+        applicationId = "lol.stag.camarena"
+        minSdk = 30
+        targetSdk = 36
+        versionCode = 1
+        versionName = "1.0.0"
+    }
+    buildFeatures { compose = true }
+    // Unit tests and lint use the shipped variant, so CI compiles the app once.
+    testBuildType = "smoke"
+    androidResources { localeFilters += "en" }
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+        // The exact R8 output that ships, signed with the debug key so CI can drive it.
+        create("smoke") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+        }
+    }
+    packaging {
+        resources.excludes += setOf("META-INF/**", "kotlin/**", "DebugProbesKt.bin", "**/*.kotlin_builtins")
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+dependencies {
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20250517")
+}

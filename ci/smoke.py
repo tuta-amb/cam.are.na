@@ -63,6 +63,18 @@ def checking_while_sending():
     raise AssertionError(('no overlap', texts))
 
 
+def removed_without_prompt():
+    # The confirmation snackbar is too brief to rely on. The results screen is only readable with no
+    # system dialog over it, and loses its removal controls once the files are gone.
+    for _ in range(30):
+        texts = [n.get('text','') for n in nodes()]
+        if 'Open channel' in texts and not any(t.startswith(('Trash ', 'Removing ')) for t in texts):
+            return
+        time.sleep(.3)
+    shot('failure')
+    raise AssertionError(('not removed without a prompt', texts))
+
+
 def shot(name):
     image = adb('exec-out', 'screencap', '-p')
     assert image.startswith(b'\x89PNG\r\n\x1a\n')
@@ -141,7 +153,7 @@ else:
         tap('Don\u2019t allow', 'Don\'t allow', 'Deny')
         # With the special access granted, the same action finishes with no system prompt.
         adb('shell','appops','set',pkg,'MANAGE_MEDIA','allow')
-        tap('Trash 2 from device'); node('Moved 2 to trash'); shot('09c-trashed-silently')
+        tap('Trash 2 from device'); removed_without_prompt(); shot('09c-trashed-silently')
 
     else:
         # "Selected photos only": Photo access is offered, opens the system prompt, then goes away.

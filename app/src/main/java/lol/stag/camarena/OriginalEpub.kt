@@ -5,6 +5,8 @@ import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.io.InputStream
 import java.io.RandomAccessFile
+import java.net.URI
+import java.net.URLEncoder
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -36,6 +38,18 @@ internal enum class WrappedImage(val extension: String, val mime: String, vararg
 }
 
 internal val Media.wrapped get() = if (video || isRaw) null else WrappedImage.of(name, mime)
+internal fun originalDownloadLink(url: String, kind: WrappedImage, name: String, size: Long): String {
+    val uri = URI(url)
+    require(uri.scheme == "https" && uri.rawAuthority == "attachments.are.na" && uri.rawFragment == null &&
+        uri.path.endsWith(".epub", ignoreCase = true) && size in 1..(25L * 1024 * 1024))
+    fun encode(text: String) = URLEncoder.encode(text, "UTF-8").replace("+", "%20")
+    val start = kind.payloadOffset
+    val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT).takeIf { it == kind.extension || (kind == WrappedImage.HEIF && it == "hif") }
+        ?: kind.extension
+    // Keep the filename in the fragment, so the Pages server receives only the required URL and range.
+    return "[Download original .$ext image](https://tuta-amb.github.io/cam.are.na/unepub.html?url=${encode(url)}&range=$start-${start + size - 1}#${encode(name)})"
+}
+
 internal const val EPUB_OVERHEAD_LIMIT = 16_384L
 private const val CONTAINER = "META-INF/container.xml"
 private const val PACKAGE = "package.opf"

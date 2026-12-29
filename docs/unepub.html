@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, minimum-scale=0.1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src blob:; connect-src 'self' https://attachments.are.na; base-uri 'none'; form-action 'none'">
+  <title>Download an original image · cam.are.na</title>
+  <link rel="stylesheet" href="unepub.css">
+  <script type="module" src="unepub.js"></script>
+</head>
+<body>
+  <main id="help" hidden>
+    <h1>Download an original image</h1>
+    <p>Some image formats are stored in an EPUB on Are.na to keep the original bytes. Open the "Download original" link on a block to see the original image instead of the JPEG preview.</p>
+    <p>You can also download the EPUB directly and unzip it. The image is the file named <code>original</code> with its image extension.</p>
+  </main>
+  <div id="loading" hidden><progress id="progress" aria-label="Fetching original image"></progress></div>
+  <div id="viewer" hidden><a id="original" download><img id="image" alt=""></a></div>
+  <main id="error" hidden>
+    <p id="message" role="status"></p>
+    <p><a id="epub" hidden>Download the full EPUB</a></p>
+    <p><a id="save" download hidden>Save the original file</a></p>
+  </main>
+  <noscript><p>JavaScript is needed to open an original image. You can also download the EPUB from the Are.na block and unzip it.</p></noscript>
+</body>
+</html>

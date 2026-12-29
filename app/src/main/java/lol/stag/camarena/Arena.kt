@@ -175,7 +175,7 @@ private fun response(url: String, method: String, token: String? = null, mime: S
 internal data class Ticket(val url: String, val key: String, val mime: String) {
     val source get() = TEMP + key.split('/').joinToString("/") { it.encoded() }
 }
-internal data class Block(val id: Long, val state: String, val type: String, val original: String? = null, val hasCover: Boolean = false)
+internal data class Block(val id: Long, val state: String, val type: String, val original: String? = null, val hasCover: Boolean = false, val description: String? = null)
 internal fun parseBlock(o: JSONObject): Block {
     val type = o.getString("type")
     val original = when (type) {
@@ -183,7 +183,7 @@ internal fun parseBlock(o: JSONObject): Block {
         "Attachment" -> o.optJSONObject("attachment")?.stringOrNull("url")
         else -> null
     }
-    return Block(o.getLong("id"), o.getString("state"), type, original, o.optJSONObject("image")?.stringOrNull("src") != null)
+    return Block(o.getLong("id"), o.getString("state"), type, original, o.optJSONObject("image")?.stringOrNull("src") != null, o.optJSONObject("description")?.stringOrNull("markdown"))
 }
 
 internal class Arena(private val auth: Auth, private val previewCache: File) {
@@ -198,7 +198,7 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
     private fun waitForReset(budget: Budget?) = budget?.reset?.let { (it * 1000 - System.currentTimeMillis()).coerceIn(0L, 3_600_000L) }
     private fun pause(bucket: String, until: Long) = synchronized(blocked) { blocked[bucket] = maxOf(blocked[bucket] ?: 0, until) }
     suspend fun request(path: String, data: JSONObject? = null, onWait: (Long) -> Unit = {}, units: Int = 1,
-        beforePost: () -> Unit = {}, refused: () -> Unit = {}): JSONObject =
+        beforePost: () -> Unit = {}, refused: () -> Unit = {}, method: String = if (data == null) "GET" else "POST"): JSONObject =
         (if (data == null) readGate else writeGate).withLock {
         val write = data != null
         val buckets = if (write) listOf("write-minute", "write-hour") else listOf("read-minute")
@@ -227,7 +227,7 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
                     currentCoroutineContext().ensureActive()
                     if (write) beforePost()
                     try {
-                        response(API + path, if (write) "POST" else "GET", token,
+                        response(API + path, method, token,
                             mime = data?.let { "application/json" }, data = body)
                     } catch (e: HttpError) {
                         if (write && e.status in setOf(400, 401, 403, 404, 422, 429)) refused()
@@ -302,6 +302,19 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
         .put("value", source).put("title", item.title).put("description", item.description()).apply { if (cover != null) put("cover_url", cover) }
         .put("metadata", JSONObject().put("relative_path", item.path).put("cam_upload_id", marker))
         .put("channels", JSONArray().put(JSONObject().put("id", channel.id))), onWait, beforePost = beforePost, refused = refused))
+    suspend fun addOriginalDownload(block: Block, kind: WrappedImage, name: String, size: Long, onWait: (Long) -> Unit) {
+        if (BuildConfig.DEMO || block.type != "Attachment") return // native blocks created before wrapping keep their original description
+        val src = checkNotNull(block.original)
+        val link = originalDownloadLink(src, kind, name, size)
+        val current = block(block.id, onWait)
+        check(current.state == "available" && current.type == "Attachment" && current.original == src)
+        val description = current.description.orEmpty().trimEnd()
+        if (description.lineSequence().any { it == link }) return // a timed-out response may already have saved it
+        check(!description.contains("https://tuta-amb.github.io/cam.are.na/unepub.html?")) { "The block already has a different original download link" }
+        val updated = if (description.isEmpty()) link else "$description\n\n$link"
+        val saved = parseBlock(request("/blocks/${block.id}", JSONObject().put("description", updated), onWait, method = "PUT"))
+        check(saved.id == block.id && saved.description?.lineSequence()?.any { it == link } == true) { "Are.na did not save the original download link" }
+    }
     suspend fun block(id: Long, onWait: (Long) -> Unit) = try {
         if (BuildConfig.DEMO) Block(id, "available", "Image") else parseBlock(request("/blocks/$id", onWait = onWait))
     } catch (e: HttpError) { if (e.status != 404) throw e else throw HttpError(404, null, missingBlock = true) }

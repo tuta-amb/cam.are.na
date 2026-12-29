@@ -17,6 +17,10 @@ Emulator captures with generated photos, refreshed on each release.
 
 Images over 25 MiB or videos over 250 MiB are not uploaded. A DNG is uploaded using a `.tiff` filename, without changing the bytes. Uploads request original media, including any GPS stored in the file. If Are.na cannot serve the original bytes, the device file is kept. Check the channel and try a batch of disposable copies before using this for an archive.
 
+HEIC, HEIF, AVIF, JPEG XL and ICO are uploaded as EPUB attachments with a separate JPEG cover. The EPUB contains the original file, uncompressed and unchanged. Use **Download original .ext image** in the Are.na block description to open the image in a browser, or unzip the EPUB to get the `original` file. Right-click or long-press the image link to save the original. If a cover cannot be made on the device, the upload fails rather than silently dropping it or converting the file.
+
+Only byte-verified uploads (and paths you explicitly import) go into uploaded history. Prior versions did not keep verification results for past batches, so the app can only identify already-recorded unverified paths from the last batch.
+
 ## Build and checks
 
 GitHub Actions runs the unit tests, Android lint, and an emulator smoke check. `./gradlew testSmokeUnitTest lintSmoke assembleSmoke` runs the first three build steps locally with Android SDK 37.1 and the build tools specified in `app/build.gradle.kts`. The emulator's screenshot app is a separate preview package with generated photos and no Are.na traffic. That build does not ship. The production OAuth callback is the exact HTTPS route at `tuta-amb.github.io/cam.are.na/oauth-callback`.

@@ -45,6 +45,15 @@ class OriginalEpubTest {
         } finally { file.delete() }
     } }
 
+    @Test fun originalLinkKeepsItsFilenameAndExactInclusiveRange() {
+        val src = "https://attachments.are.na/123/hash.epub?17"
+        val link = originalDownloadLink(src, WrappedImage.HEIC, "a (b).HEIC", 120L)
+        assertEquals("[Download original .heic image](https://tuta-amb.github.io/cam.are.na/unepub.html?url=https%3A%2F%2Fattachments.are.na%2F123%2Fhash.epub%3F17&range=101-220#a%20%28b%29.HEIC)", link)
+        assertThrows(IllegalArgumentException::class.java) {
+            originalDownloadLink("https://attachments.are.na@example.com/123/hash.epub", WrappedImage.HEIC, "a.heic", 1L)
+        }
+    }
+
     @Test fun oversizedTransportStopsAtTheBound() { runBlocking {
         val file = File.createTempFile("cam-epub-limit", ".epub")
         try {

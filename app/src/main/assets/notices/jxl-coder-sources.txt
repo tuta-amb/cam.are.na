@@ -1,0 +1,6 @@
+This app includes the Android JPEG XL decoder from jxl-coder 2.6.0.
+https://github.com/awxkee/jxl-coder/tree/2.6.0
+https://github.com/libjxl/libjxl
+https://github.com/google/brotli
+https://github.com/google/highway
+The adjacent files contain the license terms. The cam.are.na source is Unlicensed; these libraries retain their own licenses.

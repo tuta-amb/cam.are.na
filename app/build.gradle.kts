@@ -29,6 +29,7 @@ android {
         // The exact R8 output that ships, signed with the debug key so CI can drive it.
         create("smoke") {
             initWith(getByName("release"))
+            matchingFallbacks += "release"
             signingConfig = signingConfigs.getByName("debug")
             isDebuggable = false
             if (demoBuild) applicationIdSuffix = ".preview"

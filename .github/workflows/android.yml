@@ -103,6 +103,8 @@ jobs:
           restore-keys: gradle-build-checks-
       - name: Install Android platform
         run: bash ci/android-sdk.sh
+      - name: Original-image viewer tests
+        run: node --test ci/unepub.test.mjs
       - name: Unit tests and lint
         run: bash ./gradlew --no-daemon testSmokeUnitTest lintSmoke
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

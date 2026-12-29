@@ -1,0 +1,195 @@
+name: Android
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**', UNLICENSE]
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**', UNLICENSE]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      # A push to main with a versionName that has no tag yet is a release. There is no
+      # tag trigger, so a commit is only ever built and emulator-tested once.
+      - name: Check for a new version
+        id: version
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          tag="v$(sed -n 's/.*versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)"
+          [[ -f ci/publish-version && "$(cat ci/publish-version)" == "$tag" ]] || exit 0
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tags=$(git ls-remote --tags "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY")
+          if ! grep -q "refs/tags/$tag$" <<< "$tags"; then echo "tag=$tag" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Install Android platform
+        run: bash ci/android-sdk.sh
+      - name: Test and package
+        run: bash ./gradlew --no-daemon testSmokeUnitTest lintSmoke assembleSmoke
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: cam-smoke
+          path: app/build/outputs/apk/smoke/app-smoke.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unit-tests-and-lint
+          path: |
+            app/build/reports/tests/testSmokeUnitTest/
+            app/build/reports/lint-results-smoke.html
+          if-no-files-found: error
+      - name: Sign and verify release APK
+        if: steps.version.outputs.tag
+        env:
+          SIGNING_STORE: ${{ secrets.CAM_SIGNING_STORE }}
+          STORE_PASS: ${{ secrets.CAM_SIGNING_PASSWORD }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          test -n "$SIGNING_STORE"
+          test -n "$STORE_PASS"
+          printf '%s' "$SIGNING_STORE" | base64 --decode > "$key"
+          tools_dir="$ANDROID_SDK_ROOT/build-tools/37.0.0"
+          mkdir -p release
+          "$tools_dir/zipalign" -P 16 -f -v 4 app/build/outputs/apk/smoke/app-smoke.apk "$RUNNER_TEMP/aligned.apk"
+          "$tools_dir/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias cam --ks-pass env:STORE_PASS --out release/cam.are.na.apk "$RUNNER_TEMP/aligned.apk"
+          "$tools_dir/apksigner" verify --verbose --print-certs release/cam.are.na.apk
+          # Refuse to publish with any other key: installed copies could not update.
+          "$tools_dir/apksigner" verify --print-certs release/cam.are.na.apk | grep -Fq "certificate SHA-256 digest: $(tr -d ':\n' < ci/signing-certificate.sha256 | tr A-F a-f)"
+          apk_version=$("$tools_dir/aapt" dump badging release/cam.are.na.apk | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
+          test "v$apk_version" = "$TAG"
+          (cd release && sha256sum cam.are.na.apk > cam.are.na.apk.sha256)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: steps.version.outputs.tag
+        with:
+          name: cam-release
+          path: release/cam.are.na.apk*
+          if-no-files-found: error
+  emulator:
+    needs: [build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+      - name: Save emulator SDK path and install the build SDK
+        run: |
+          printf 'EMULATOR_SDK=%s\n' "$ANDROID_HOME" >> "$GITHUB_ENV"
+          bash ci/android-sdk.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: cam-smoke
+          path: app/build/outputs/apk/smoke/
+      - name: Set up KVM permissions
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Cache the booted emulator
+        id: avd
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-api35-google_apis-x86_64-pixel7-v1
+      - name: Build the isolated preview APK
+        run: |
+          bash ci/preview.sh
+          printf 'ANDROID_HOME=%s\nANDROID_SDK_ROOT=%s\n' "$EMULATOR_SDK" "$EMULATOR_SDK" >> "$GITHUB_ENV"
+      - name: Create the emulator snapshot
+        if: steps.avd.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disable-animations: true
+          force-avd-creation: false
+          emulator-options: '-no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none'
+          script: echo snapshot saved
+      - uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808 # v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disable-animations: true
+          force-avd-creation: false
+          emulator-options: '-no-window -gpu swiftshader_indirect -no-snapshot-save -noaudio -no-boot-anim -camera-back none -camera-front none'
+          script: bash ci/emulator.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: emulator-screens
+          path: screens/*.png
+          # A re-run must replace the failed attempt's captures, not sit beside them.
+          overwrite: true
+  release:
+    if: needs.build.outputs.tag
+    needs: [build, emulator]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: cam-release
+          path: release
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes release/cam.are.na.apk release/cam.are.na.apk.sha256
+  screenshot-docs:
+    if: needs.build.outputs.tag
+    needs: [build, emulator, release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    concurrency:
+      group: screenshot-docs-main
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          ref: main
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: emulator-screens
+          path: generated-screens
+      - name: Update README screenshots
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: bash ci/publish-screenshots.sh

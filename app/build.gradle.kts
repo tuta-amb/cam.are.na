@@ -2,6 +2,7 @@ plugins {
     id("com.android.application") version "9.2.0"
     id("org.jetbrains.kotlin.plugin.compose") version "2.3.10"
 }
+val demoBuild = providers.gradleProperty("demoScreens").orNull == "true"
 android {
     namespace = "lol.stag.camarena"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
@@ -12,8 +13,9 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "1.0.0"
+        buildConfigField("boolean", "DEMO", demoBuild.toString())
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     // Unit tests and lint use the shipped variant, so CI compiles the app once.
     testBuildType = "smoke"
     androidResources { localeFilters += "en" }
@@ -28,6 +30,7 @@ android {
             initWith(getByName("release"))
             signingConfig = signingConfigs.getByName("debug")
             isDebuggable = false
+            if (demoBuild) applicationIdSuffix = ".preview"
         }
     }
     packaging {

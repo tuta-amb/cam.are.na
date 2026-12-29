@@ -190,13 +190,14 @@ internal class Arena(private val auth: Auth) {
         }
         @Suppress("UNREACHABLE_CODE") error("Unreachable")
     }
-    suspend fun me(): Profile = request("/me").let { o ->
+    suspend fun me(): Profile = if (BuildConfig.DEMO) Profile(42, "Alex", "alex", "alex", null) else request("/me").let { o ->
         when (o.optString("tier")) { "supporter" -> { limit = 3000; minute = 120 }; "premium" -> { limit = 1500; minute = 60 }; else -> { limit = 300; minute = 30 } }
         val avatar = o.optJSONObject("avatar")
         Profile(o.getLong("id"), o.getString("name"), o.getString("slug"), o.stringOrNull("username"),
             if (avatar == null) o.stringOrNull("avatar") else avatar.stringOrNull("thumb") ?: avatar.stringOrNull("src"))
     }
     suspend fun channels(id: Long, emit: (List<Channel>) -> Unit) {
+        if (BuildConfig.DEMO) { emit(demoChannels()); return }
         var page = 1
         while (page in 1..100) {
             val o = request("/users/$id/contents?type=Channel&per=100&page=$page")
@@ -207,14 +208,25 @@ internal class Arena(private val auth: Auth) {
             page = next
         }
     }
-    suspend fun channel(id: String) = Channel.parse(request("/channels/${id.encoded()}"))
+    suspend fun channel(id: String): Channel = if (BuildConfig.DEMO) demoChannels().first { it.id.toString() == id || it.slug == id }
+        else Channel.parse(request("/channels/${id.encoded()}"))
+    private fun demoChannels() = listOf(Channel(101, "Field notes", "field-notes", "alex", 1204, "private"),
+        Channel(102, "street", "street", "alex", 342, "public"), Channel(103, "film scans", "film-scans", "alex", 86, "closed"),
+        Channel(104, "skies", "skies", "alex", 233, "public"))
     suspend fun presign(items: List<Media>, onWait: (Long) -> Unit): List<Ticket> {
+        if (BuildConfig.DEMO) return items.map { Ticket("", "fixture", it.uploadMime) }
         val files = JSONArray(items.map { JSONObject().put("filename", it.uploadName).put("content_type", it.uploadMime) })
         val list = request("/uploads/presign", JSONObject().put("files", files), onWait).getJSONArray("files")
         if (list.length() != items.size) throw IOException("Upload could not start")
         return (0 until list.length()).map { i -> list.getJSONObject(i).let { Ticket(it.getString("upload_url"), it.getString("key"), it.getString("content_type")) } }
     }
     suspend fun put(ticket: Ticket, size: Long, read: () -> InputStream, progress: (Long) -> Unit) = withContext(Dispatchers.IO) {
+        if (BuildConfig.DEMO) {
+            val data = read().use { it.readBytes() }
+            check(data.size.toLong() == size)
+            repeat(30) { i -> delay(200); progress(size * (i + 1) / 30) }
+            return@withContext
+        }
         val u = URI(ticket.url)
         check(u.scheme == "https" && u.userInfo == null && u.port == -1 &&
             (u.host == "s3.amazonaws.com" || u.host.matches(Regex("(?:arena_images-temp\\.)?s3[.-][a-z0-9-]+\\.amazonaws\\.com")) || u.host == "arena_images-temp.s3.amazonaws.com"))
@@ -222,7 +234,7 @@ internal class Arena(private val auth: Auth) {
         Unit
     }
     private fun block(o: JSONObject) = Block(o.getLong("id"), o.getString("state"), o.getString("type"))
-    suspend fun create(item: Media, channel: Channel, source: String, onWait: (Long) -> Unit): Block = block(request("/blocks", JSONObject()
+    suspend fun create(item: Media, channel: Channel, source: String, onWait: (Long) -> Unit): Block = if (BuildConfig.DEMO) Block(item.id, "available", if (item.video) "Attachment" else "Image") else block(request("/blocks", JSONObject()
         .put("value", source).put("title", item.title).put("description", item.description())
         .put("metadata", JSONObject().put("relative_path", item.path))
         .put("channels", JSONArray().put(JSONObject().put("id", channel.id))), onWait))

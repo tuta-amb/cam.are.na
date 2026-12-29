@@ -62,7 +62,7 @@ internal class MainActivity : ComponentActivity() {
         val updated by app.store.collectAsState()
         val transfer by app.transfer.collectAsState()
         val active by app.active.collectAsState()
-        var signedIn by remember { mutableStateOf(app.auth.token() != null) }
+        var signedIn by remember { mutableStateOf(BuildConfig.DEMO || app.auth.token() != null) }
         var profile by remember { mutableStateOf<Profile?>(null) }
         var signBusy by remember { mutableStateOf(false) }
         var fault by remember { mutableStateOf<String?>(null) }

@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -35,17 +36,16 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 
 internal class MainActivity : ComponentActivity() {
-    private val callback = MutableStateFlow<Uri?>(null)
     private val resume = MutableStateFlow(0)
     override fun onResume() { super.onResume(); resume.value++ }
     override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); receive(intent) }
     private fun receive(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) callback.value = intent.data
+        if (intent?.action == Intent.ACTION_VIEW) intent.data?.let { (application as CamApp).callback(it) }
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        receive(intent)
+        if (savedInstanceState == null) receive(intent)
         setContent { Root(application as CamApp) }
     }
     private fun allowed(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
@@ -57,7 +57,8 @@ internal class MainActivity : ComponentActivity() {
 
     @Composable private fun Root(app: CamApp) {
         val scope = rememberCoroutineScope()
-        val callbackUri by callback.collectAsState()
+        val callbackResult by app.callbackResult.collectAsState()
+        val checkingSignIn by app.signingIn.collectAsState()
         val resumed by resume.collectAsState()
         val updated by app.store.collectAsState()
         val transfer by app.transfer.collectAsState()
@@ -71,7 +72,9 @@ internal class MainActivity : ComponentActivity() {
         var album by rememberSaveable { mutableStateOf<String?>(null) }
         var pick by rememberSaveable { mutableStateOf(false) }
         var jobView by rememberSaveable { mutableStateOf(true) }
-        var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
+        var selected by rememberSaveable(stateSaver = Saver<Set<Long>, LongArray>({ it.toLongArray() }, { it.toSet() })) { mutableStateOf(emptySet()) }
+        var selectionAccount by rememberSaveable { mutableStateOf<Long?>(null) }
+        var ambiguous by remember { mutableStateOf<Set<String>>(emptySet()) }
         var uploaded by remember { mutableStateOf<Set<String>>(emptySet()) }
         var library by remember { mutableStateOf<List<Media>>(emptyList()) }
         var libraryReady by remember { mutableStateOf(false) }
@@ -87,56 +90,66 @@ internal class MainActivity : ComponentActivity() {
         var startTarget by remember { mutableStateOf<Channel?>(null) }
         var starting by remember { mutableStateOf(false) }
         var delete by remember { mutableStateOf<DeletePlan?>(null) }
-        var remaining by remember { mutableStateOf<List<Media>>(emptyList()) }
-        var deleteTotal by remember { mutableIntStateOf(0) }
-        var deleteDone by remember { mutableIntStateOf(0) }
-        var deletePermanent by remember { mutableStateOf(false) }
-        var deleting by remember { mutableStateOf(false) }
+        var removal by remember { mutableStateOf<Removal?>(null) }
         val mediaPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             permission = permissions.any(::allowed); scan++
         }
         val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { location = it }
         val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
-        var advance by remember { mutableStateOf<(() -> Unit)?>(null) }
         val remove = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-            val chunk = remaining.take(1000)
-            if (result.resultCode == Activity.RESULT_OK && chunk.isNotEmpty()) scope.launch {
-                withContext(Dispatchers.IO) { app.db.deleted(chunk.map { it.id }) }
-                remaining = remaining.drop(chunk.size)
-                deleteDone += chunk.size
+            app.background.launch {
+                withContext(Dispatchers.IO) {
+                    val state = app.db.removal()?.takeIf { it.inflight } ?: return@withContext
+                    if (result.resultCode == Activity.RESULT_OK) {
+                        val chunk = app.db.removeChunk(true)
+                        app.db.concludeChunk(state.batch, chunk.map { it.media.id })
+                    } else app.db.finishRemoval(state.batch)
+                }
                 app.changed()
-                scan++
-                if (remaining.isEmpty()) { deleting = false; fault = if (deletePermanent) "Deleted $deleteDone" else "Moved $deleteDone to trash" }
-                else advance?.invoke()
-            } else {
-                deleting = false; remaining = emptyList()
-                if (deleteDone > 0) fault = "Stopped after $deleteDone files"
             }
         }
-        SideEffect {
-            advance = {
-                scope.launch {
-                    val candidates = remaining.take(1000)
-                    val valid = withContext(Dispatchers.IO) { candidates.filter { matchesMedia(contentResolver, it) } }
-                    if (valid.size != candidates.size) {
-                        deleting = false; remaining = emptyList(); fault = "Some files changed on this device. Nothing else was removed."
-                    } else if (valid.isNotEmpty()) {
-                        val uris = valid.map { Uri.parse(it.uri) }
-                        runCatching {
-                            val pending = if (deletePermanent) MediaStore.createDeleteRequest(contentResolver, uris)
-                                else MediaStore.createTrashRequest(contentResolver, uris, true)
-                            remove.launch(IntentSenderRequest.Builder(pending.intentSender).build())
-                        }.onFailure { deleting = false; remaining = emptyList(); fault = "Couldn't remove these files" }
-                    } else deleting = false
+        LaunchedEffect(updated, profile?.id, batch?.started) {
+            val operation = withContext(Dispatchers.IO) { app.db.removal() }
+            removal = operation
+            if (operation == null || operation.inflight || profile == null || batch?.started != operation.batch) return@LaunchedEffect
+            val candidates = withContext(Dispatchers.IO) { app.db.removeChunk(false).map { it.media } }
+            if (candidates.isEmpty()) {
+                withContext(Dispatchers.IO) { app.db.finishRemoval(operation.batch) }
+                scan++
+                fault = (if (operation.permanent) "Deleted ${operation.done}" else "Moved ${operation.done} to trash") +
+                    if (operation.skipped > 0) ". ${operation.skipped} missing or changed." else ""
+                app.changed()
+            } else {
+                val valid = withContext(Dispatchers.IO) { candidates.filter { matchesMedia(contentResolver, it) } }
+                if (valid.isEmpty()) {
+                    withContext(Dispatchers.IO) { app.db.launchRemoval(operation.batch, emptyList(), candidates.map { it.id }) }
+                    app.changed()
+                } else {
+                    val uris = valid.map { Uri.parse(it.uri) }
+                    try {
+                        val pending = if (operation.permanent) MediaStore.createDeleteRequest(contentResolver, uris)
+                            else MediaStore.createTrashRequest(contentResolver, uris, true)
+                        withContext(NonCancellable + Dispatchers.IO) {
+                            app.db.launchRemoval(operation.batch, valid.map { it.id }, (candidates - valid.toSet()).map { it.id })
+                        }
+                        remove.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+                        removal = operation.copy(inflight = true)
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        withContext(Dispatchers.IO) { app.db.finishRemoval(operation.batch) }
+                        fault = "Couldn't remove these files"; app.changed()
+                    }
                 }
             }
         }
-        LaunchedEffect(callbackUri) {
-            val uri = callbackUri ?: return@LaunchedEffect
-            signBusy = true
-            try { if (app.auth.finish(uri)) { signedIn = true; profileAttempt++ } }
-            catch (e: Exception) { if (e is CancellationException) throw e; fault = "Couldn't sign in. Try again." }
-            finally { callback.value = null; signBusy = false }
+        LaunchedEffect(callbackResult) {
+            when (callbackResult) {
+                "SUCCESS" -> { signedIn = true; profileAttempt++; jobView = true }
+                "EXPIRED" -> fault = "Sign-in expired. Try again."
+                "CANCELED" -> fault = "Sign-in canceled"
+                "ERROR" -> fault = "Couldn't sign in. Try again."
+            }
+            app.callbackResult.value = null
         }
         LaunchedEffect(signedIn, profileAttempt) {
             if (!signedIn) { profile = null; return@LaunchedEffect }
@@ -166,10 +179,16 @@ internal class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(profile?.id, updated) {
             val account = profile?.id ?: return@LaunchedEffect
+            if (selectionAccount != null && selectionAccount != account) selected = emptySet()
+            selectionAccount = account
             val snapshot = withContext(Dispatchers.IO) {
+                val blocked = app.db.ambiguous(account)
+                blocked to
                 Triple(app.db.batch()?.takeIf { it.account == account }, app.db.entries(), app.db.paths(account))
             }
-            batch = snapshot.first; entries = if (batch != null) snapshot.second else emptyList(); uploaded = snapshot.third
+            val state = snapshot.second
+            ambiguous = snapshot.first
+            batch = state.first; entries = if (batch != null) state.second else emptyList(); uploaded = state.third
         }
         val snackbar = remember { SnackbarHostState() }
         LaunchedEffect(fault) { fault?.let { snackbar.showSnackbar(it); fault = null } }
@@ -190,10 +209,10 @@ internal class MainActivity : ComponentActivity() {
             Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { inset ->
                 Box(Modifier.fillMaxSize().padding(inset)) {
                     when {
-                        account == null -> Welcome(signBusy, signedIn) {
-                            if (signedIn) profileAttempt++ else if (!runCatching { open(app.auth.start()) }.getOrDefault(false)) fault = "Couldn't open Are.na"
+                        account == null -> Welcome(signBusy || checkingSignIn, signedIn) {
+                            if (signedIn) profileAttempt++ else if (!runCatching { open(app.auth.start()) }.getOrDefault(false)) { app.auth.cancelStart(); fault = "Couldn't open Are.na" }
                         }
-                        canSeeJob && current != null -> JobScreen(current, entries, transfer, active, deleting, deleteDone, deleteTotal, back,
+                        canSeeJob && current != null -> JobScreen(current, entries, transfer, active, removal != null, removal?.done ?: 0, removal?.total ?: 0, back,
                             open = { open(Uri.parse(current.channel.url)) }, retry = {
                                 if (!location) { sheet = "location" } else if (!starting) scope.launch {
                                     starting = true
@@ -203,12 +222,15 @@ internal class MainActivity : ComponentActivity() {
                                     starting = false
                                 }
                             }, trash = { forever ->
-                                delete = DeletePlan(forever, entries.filter { it.status == Status.SENT && !it.removed },
-                                    entries.filter { it.status == Status.BIG && !it.removed }, entries.filter { it.status in setOf(Status.FAILED, Status.UNKNOWN) && !it.removed })
+                                delete = DeletePlan(forever, entries.filter { it.status == Status.SENT && it.verified && !it.removed },
+                                    entries.filter { it.status == Status.BIG && !it.removed }, entries.filter { it.status == Status.FAILED && !it.removed })
                             })
-                        pick -> Picker(app, account, back) { startTarget = it; sheet = if (location) "start" else "location" }
+                        pick -> Picker(app, account, back) {
+                            if (current?.running == true || removal != null) { pick = false; jobView = true; fault = "Finish the previous batch first" }
+                            else { startTarget = it; sheet = if (location) "start" else "location" }
+                        }
                         else -> Gallery(library, libraryReady, permission, { mediaPermission.launch(permissions) }, album,
-                            { album = it }, selected, { selected = it }, uploaded, showUploaded, { showUploaded = it },
+                            { album = it }, selected, { selected = it }, uploaded, showUploaded, { showUploaded = it; if (!it) selected = selected - library.filter { m -> m.path in uploaded }.map { m -> m.id }.toSet() },
                             { sheet = it }, current != null, { jobView = true }, { pick = true })
                     }
                 }
@@ -227,25 +249,48 @@ internal class MainActivity : ComponentActivity() {
                     dismissButton = { TextButton(onClick = { sheet = ""; startTarget = null }) { Text("Cancel") } },
                     confirmButton = { TextButton(onClick = { sheet = if (target == null) "" else "start"; locationPermission.launch(Manifest.permission.ACCESS_MEDIA_LOCATION) }) { Text("Allow") } })
                 "start" -> if (target != null && account != null) AlertDialog(onDismissRequest = { sheet = ""; startTarget = null },
-                    title = { Text("Upload to ${target.title}?") }, text = { if (target.visibility != "private") Text("This channel is visible to anyone. Original files can include GPS.") else Text("${selected.size} selected") },
+                    title = { Text("Upload to ${target.title}?") }, text = {
+                        Column {
+                            Text("${selected.size} selected")
+                            if (target.visibility != "private") Text("Others may be able to see this channel. Original files can include GPS.")
+                            if (current != null && entries.any { it.status in setOf(Status.FAILED, Status.UNKNOWN) && !it.removed }) Text("This replaces the previous batch results.")
+                        }
+                    },
                     dismissButton = { TextButton(onClick = { sheet = ""; startTarget = null }) { Text("Cancel") } }, confirmButton = {
                         TextButton(enabled = location && !starting, onClick = {
                             sheet = ""; startTarget = null
-                            val items = library.filter { it.id in selected }
-                            if (items.isNotEmpty()) scope.launch {
+                            val requested = selected
+                            val proposed = library.filter { it.id in requested && (showUploaded || it.path !in uploaded) }
+                            if (requested.isNotEmpty()) scope.launch {
                                 starting = true
-                                withContext(Dispatchers.IO) { app.db.newBatch(account.id, target, items); app.recent(account.id, target) }
-                                pick = false; jobView = true; selected = emptySet(); app.changed()
-                                runCatching { startForegroundService(Intent(this@MainActivity, UploadService::class.java)) }.onFailure { fault = "Couldn't start upload" }
-                                if (Build.VERSION.SDK_INT >= 33 && !allowed(Manifest.permission.POST_NOTIFICATIONS)) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                starting = false
+                                try {
+                                    val items = withContext(Dispatchers.IO) { proposed.filter { matchesMedia(contentResolver, it) } }
+                                    val blocked = items.count { it.path in ambiguous }
+                                    when {
+                                        items.size != requested.size -> {
+                                            selected = items.map { it.id }.toSet()
+                                            fault = "Some files are missing, changed, or hidden. Review the selection."
+                                        }
+                                        blocked > 0 -> fault = "$blocked selected files have unconfirmed uploads. Check the previous results."
+                                        else -> {
+                                            withContext(Dispatchers.IO) { app.db.newBatch(account.id, target, items); app.recent(account.id, target) }
+                                            pick = false; jobView = true; selected = emptySet(); app.changed()
+                                            startForegroundService(Intent(this@MainActivity, UploadService::class.java))
+                                            if (Build.VERSION.SDK_INT >= 33 && !allowed(Manifest.permission.POST_NOTIFICATIONS)) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                        }
+                                    }
+                                } catch (e: Exception) { if (e is CancellationException) throw e; fault = "Couldn't start upload. Check the previous batch." }
+                                finally { starting = false }
                             }
                         }) { Text("Upload") }
                     })
             }
             delete?.let { plan -> DeleteDialog(plan, { delete = null }) { list ->
-                delete = null; deleteDone = 0; deleteTotal = list.size; deletePermanent = plan.permanent; remaining = list
-                deleting = true; advance?.invoke()
+                delete = null
+                if (current != null && list.isNotEmpty()) scope.launch {
+                    try { withContext(Dispatchers.IO) { app.db.startRemoval(current.started, plan.permanent, list.map { it.id }) }; app.changed() }
+                    catch (e: Exception) { if (e is CancellationException) throw e; fault = "Couldn't start removal" }
+                }
             } }
         }
     }

@@ -39,8 +39,18 @@ class LibraryTest {
     }
     @Test fun channelIdOrRealUrl() {
         assertEquals("1002", channelInput("1002"))
+        assertEquals("alex", channelOwner("https://www.are.na/alex/film-scans"))
         assertEquals("film-scans", channelInput("https://www.are.na/alex/film-scans"))
         assertNull(channelInput("https://www.are.na.evil.test/alex/film-scans"))
         assertNull(channelInput("https://www.are.na@evil.test/alex/film-scans"))
+    }
+
+    @Test fun exactCallbackRoutes() {
+        assertTrue(isCallbackRoute("https", "tuta-amb.github.io", "/cam.are.na/oauth-callback", false, false))
+        assertTrue(isCallbackRoute("cam.are.na", "oauth", "", false, false))
+        assertFalse(isCallbackRoute("https", "tuta-amb.github.io", "/cam.are.na/oauth-callback.html", false, false))
+        assertFalse(isCallbackRoute("https", "tuta-amb.github.io:443", "/cam.are.na/oauth-callback", false, false))
+        assertFalse(isCallbackRoute("cam.are.na", "oauth", "/extra", false, false))
+        assertFalse(isCallbackRoute("cam.are.na", "oauth", "", false, true))
     }
 }

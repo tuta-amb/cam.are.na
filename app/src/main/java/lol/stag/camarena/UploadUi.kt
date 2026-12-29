@@ -42,12 +42,13 @@ import java.util.Locale
         catch (e: Exception) { if (e is CancellationException) throw e; error = "Couldn't load channels" }
         finally { loading = false }
     }
-    fun resolve(channel: String) {
+    fun resolve(channel: String, owner: String? = null) {
         if (lookup) return
         lookup = true; error = null
         scope.launch {
             try {
                 val result = app.arena.channel(channel)
+                if (owner != null && result.owner != owner) { error = "Channel URL does not match"; return@launch }
                 chosen(result)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
@@ -56,13 +57,14 @@ import java.util.Locale
         }
     }
     val direct = channelInput(query)
+    val owner = channelOwner(query)
     val visible = remember(channels, query) { channels.filter { it.title.contains(query.trim(), true) || it.slug.contains(query.trim(), true) } }
     Column(Modifier.fillMaxSize()) {
         Header("Channel", back)
         OutlinedTextField(query, { query = it; error = null }, Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             placeholder = { Text("Search, ID or URL") }, leadingIcon = { Glyph(R.drawable.ic_search) }, singleLine = true,
             shape = RoundedCornerShape(26.dp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { direct?.let(::resolve) }), trailingIcon = {
+            keyboardActions = KeyboardActions(onSearch = { direct?.let { resolve(it, owner) } }), trailingIcon = {
                 if (query.isNotEmpty()) Tool(R.drawable.ic_close, "Clear search") { query = "" }
             })
         if (lookup) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
@@ -71,7 +73,7 @@ import java.util.Locale
             if (!loading && channels.isEmpty()) TextButton(onClick = { generation++ }) { Text("Retry") }
         } }
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (direct != null) item { FilledTonalButton(onClick = { resolve(direct) }, Modifier.fillMaxWidth(), enabled = !lookup) { Text("Find channel") } }
+            if (direct != null) item { FilledTonalButton(onClick = { resolve(direct, owner) }, Modifier.fillMaxWidth(), enabled = !lookup) { Text("Find channel") } }
             if (query.isBlank() && recent.isNotEmpty()) {
                 item { Caption("Recent") }
                 items(recent, key = { "recent-${it.id}" }) { ch -> ChannelRow(ch, !lookup) { resolve(ch.id.toString()) } }
@@ -121,7 +123,9 @@ private fun duration(ms: Long): String {
     val left = remember(entries) { entries.filter { it.status == Status.QUEUED } }
     val big = remember(entries) { entries.count { it.status == Status.BIG } }
     val failures = remember(entries) { entries.count { it.status == Status.FAILED } }
-    val unsure = remember(entries) { entries.count { it.status == Status.UNKNOWN } }
+    val unsure = remember(entries) { entries.count { it.status == Status.UNKNOWN && !it.removed } }
+    val retryable = remember(entries) { entries.count { it.status == Status.FAILED && !it.removed } }
+    val unverified = completed.count { !it.verified && !it.removed }
     val total = entries.size - big
     if (batch.running || active) {
         Column(Modifier.fillMaxSize()) {
@@ -141,8 +145,8 @@ private fun duration(ms: Long): String {
         return
     }
     val bytes = completed.sumOf { it.media.bytes }
-    val trashCount = completed.count { !it.removed }
-    val removable = entries.any { !it.removed && it.status != Status.QUEUED }
+    val trashCount = completed.count { it.verified && !it.removed }
+    val removable = entries.any { !it.removed && (it.status in setOf(Status.BIG, Status.FAILED) || (it.status == Status.SENT && it.verified)) }
     Column(Modifier.fillMaxSize()) {
         Header("", back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -153,13 +157,14 @@ private fun duration(ms: Long): String {
             val elapsed = batch.elapsed.coerceAtLeast(1)
             StatRow("${completed.size}" to "uploaded", sizeText(bytes) to "total")
             StatRow(duration(batch.elapsed) to "time", String.format(Locale.ROOT, "%.1f MiB/s", bytes / MIB_D * 1000 / elapsed) to "average")
-            StatRow("$big" to "too large", "${failures + unsure}" to "failed")
-            if (unsure > 0) Text("Check the channel for $unsure unconfirmed ${if (unsure == 1) "upload" else "uploads"}.",
+            StatRow("$big" to "too large", "$failures" to "failed")
+            if (unsure > 0) Text("$unsure unconfirmed. Checking again won’t upload them twice.",
                 Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            if (unverified > 0) Text("Kept $unverified on this device. Couldn’t verify the originals in Are.na.", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         }
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (failures > 0 && !deleting) TextButton(retry, Modifier.fillMaxWidth()) {
-                Glyph(R.drawable.ic_refresh); Spacer(Modifier.width(6.dp)); Text("Retry $failures failed")
+            if ((retryable > 0 || unsure > 0) && !deleting) TextButton(retry, Modifier.fillMaxWidth()) {
+                Glyph(R.drawable.ic_refresh); Spacer(Modifier.width(6.dp)); Text(if (retryable > 0 && unsure > 0) "Retry and check uploads" else if (unsure > 0) "Check $unsure unconfirmed" else "Retry $retryable failed")
             }
             Button(open, Modifier.fillMaxWidth().height(54.dp)) { Glyph(R.drawable.ic_open); Spacer(Modifier.width(8.dp)); Text("Open channel") }
             if (deleting) Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(20.dp)) {

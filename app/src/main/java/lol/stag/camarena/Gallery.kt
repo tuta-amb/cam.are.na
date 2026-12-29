@@ -35,6 +35,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -185,6 +187,15 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                             fun hit(point: Offset) = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key is Int &&
                                 point.x >= it.offset.x && point.x < it.offset.x + it.size.width && point.y >= it.offset.y && point.y < it.offset.y + it.size.height
                             }?.key as? Int
+                            fun nearest(point: Offset) = grid.layoutInfo.visibleItemsInfo.filter { it.key is Int }.minByOrNull {
+                                val x = (it.offset.x + it.size.width / 2f) - point.x
+                                val y = (it.offset.y + it.size.height / 2f) - point.y
+                                x*x + y*y
+                            }?.key as? Int
+                            val edge = 36.dp.toPx()
+                            val step = 21.dp.toPx()
+                            val height = size.height.toFloat()
+                            var scrolling: Job? = null
                             var first: Int? = null
                             var saved: Int? = null
                             var drag = false
@@ -193,12 +204,19 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                             detectDragGesturesAfterLongPress(onDragStart = { p ->
                                 pos = p; first = hit(p); drag = false; base = latestSelection; saved = latestAnchor
                                 first?.let { i -> latestSelect(base + addRange(stacks, saved ?: i, i)); anchor = if (saved == null) i else null }
-                            }, onDragEnd = { if (drag) anchor = null; first = null }, onDragCancel = { first = null }) { change, delta ->
+                            }, onDragEnd = { scrolling?.cancel(); scrolling = null; if (drag) anchor = null; first = null }, onDragCancel = { scrolling?.cancel(); scrolling = null; first = null }) { change, delta ->
                                 val i = first ?: return@detectDragGesturesAfterLongPress
                                 change.consume(); drag = true; pos += delta
                                 hit(pos)?.let { latestSelect(base + addRange(stacks, saved ?: i, it)) }
-                                if (pos.y > size.height - 36.dp.toPx()) scope.launch { grid.scroll { scrollBy(28.dp.toPx()) } }
-                                if (pos.y < 36.dp.toPx()) scope.launch { grid.scroll { scrollBy(-28.dp.toPx()) } }
+                                if (scrolling?.isActive != true && (pos.y > height - edge || pos.y < edge)) scrolling = scope.launch {
+                                    grid.scroll {
+                                        while (first == i) {
+                                            val direction = if (pos.y > height - edge) 1 else if (pos.y < edge) -1 else break
+                                            if (scrollBy(step * direction) == 0f) break
+                                            nearest(pos)?.let { latestSelect(base + addRange(stacks, saved ?: i, it)) }
+                                            delay(32)
+                                        }
+                                    } }
                             }
                         }) {
                         timeline.forEach { (day, group) ->

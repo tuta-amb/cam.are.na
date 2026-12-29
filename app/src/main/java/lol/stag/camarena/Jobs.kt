@@ -24,17 +24,64 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal enum class Status { QUEUED, BIG, FAILED, SENT, UNKNOWN }
-internal data class Entry(val media: Media, val status: Status, val block: Long = 0, val creating: Boolean = false, val removed: Boolean = false)
+internal data class Entry(val media: Media, val status: Status, val block: Long = 0, val creating: Boolean = false, val removed: Boolean = false, val marker: String = "", val verified: Boolean = false)
 internal data class Batch(val account: Long, val channel: Channel, val started: Long, val elapsed: Long = 0, val running: Boolean = false)
+internal data class Removal(val batch: Long, val permanent: Boolean, val total: Int, val done: Int, val skipped: Int, val inflight: Boolean)
 internal data class Transfer(val id: Long = -1, val bytes: Long = 0, val speed: Double = 0.0, val waiting: Boolean = false, val finishing: Boolean = false)
 
-internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqlite", null, 1) {
+internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqlite", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE uploads (account INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(account,path))")
         db.execSQL("CREATE TABLE batch (account INTEGER NOT NULL, channel TEXT NOT NULL, started INTEGER NOT NULL, elapsed INTEGER NOT NULL, running INTEGER NOT NULL)")
-        db.execSQL("CREATE TABLE queue (id INTEGER PRIMARY KEY, uri TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, taken INTEGER NOT NULL, modified INTEGER NOT NULL, status TEXT NOT NULL, block INTEGER NOT NULL DEFAULT 0, creating INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE queue (id INTEGER PRIMARY KEY, uri TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, taken INTEGER NOT NULL, modified INTEGER NOT NULL, status TEXT NOT NULL, block INTEGER NOT NULL DEFAULT 0, creating INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, marker TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0)")
+        createRemoval(db)
     }
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    private fun createRemoval(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE ambiguity (account INTEGER NOT NULL, path TEXT NOT NULL, channel INTEGER NOT NULL, marker TEXT NOT NULL, PRIMARY KEY(account,path))")
+        db.execSQL("CREATE TABLE removal (batch INTEGER NOT NULL, permanent INTEGER NOT NULL, total INTEGER NOT NULL, done INTEGER NOT NULL, skipped INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE remove_items (id INTEGER PRIMARY KEY, inflight INTEGER NOT NULL DEFAULT 0)")
+    }
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE queue ADD COLUMN marker TEXT NOT NULL DEFAULT ''")
+            db.execSQL("ALTER TABLE queue ADD COLUMN verified INTEGER NOT NULL DEFAULT 0")
+            createRemoval(db)
+        }
+        if (oldVersion < 3) db.execSQL("ALTER TABLE queue ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
+    }
+    private fun SQLiteDatabase.count(sql: String, vararg args: String) = rawQuery(sql, args).use { c -> c.moveToFirst(); c.getInt(0) }
+    fun removal(): Removal? = readableDatabase.rawQuery("SELECT * FROM removal", null).use { c ->
+        if (!c.moveToFirst()) null else Removal(c.getLong(0), c.getInt(1) != 0, c.getInt(2), c.getInt(3), c.getInt(4),
+            readableDatabase.count("SELECT COUNT(*) FROM remove_items WHERE inflight=1") != 0)
+    }
+    fun startRemoval(batch: Long, permanent: Boolean, ids: List<Long>) = tx { db ->
+        check(db.count("SELECT COUNT(*) FROM batch WHERE started=? AND running=0", "$batch") == 1)
+        check(db.count("SELECT COUNT(*) FROM removal") == 0)
+        db.execSQL("INSERT INTO removal VALUES (?,?,?,0,0)", arrayOf<Any>(batch, if (permanent) 1 else 0, ids.size))
+        ids.forEach { db.execSQL("INSERT INTO remove_items (id) VALUES (?)", arrayOf(it)) }
+    }
+    fun removeChunk(inflight: Boolean): List<Entry> = readableDatabase.rawQuery(
+        "SELECT q.* FROM queue q JOIN remove_items r ON q.id=r.id WHERE r.inflight=? ORDER BY q.id LIMIT 1000", arrayOf(if (inflight) "1" else "0")).use { c ->
+        buildList { while (c.moveToNext()) add(c.entry()) }
+    }
+    fun launchRemoval(batch: Long, valid: List<Long>, missing: List<Long>) = tx { db ->
+        check(db.count("SELECT COUNT(*) FROM removal WHERE batch=?", "$batch") == 1)
+        valid.forEach { db.execSQL("UPDATE remove_items SET inflight=1 WHERE id=?", arrayOf(it)) }
+        missing.forEach { db.execSQL("DELETE FROM remove_items WHERE id=?", arrayOf(it)) }
+        db.execSQL("UPDATE removal SET skipped=skipped+?", arrayOf(missing.size))
+    }
+    fun concludeChunk(batch: Long, removed: List<Long>) = tx { db ->
+        check(db.count("SELECT COUNT(*) FROM removal WHERE batch=?", "$batch") == 1)
+        val n = db.count("SELECT COUNT(*) FROM remove_items WHERE inflight=1")
+        removed.forEach { db.execSQL("UPDATE queue SET removed=1 WHERE id=? AND id IN (SELECT id FROM remove_items WHERE inflight=1)", arrayOf(it)) }
+        db.execSQL("UPDATE removal SET done=done+?, skipped=skipped+?", arrayOf(removed.size, n - removed.size))
+        db.execSQL("DELETE FROM remove_items WHERE inflight=1")
+    }
+    fun finishRemoval(batch: Long) = tx { db ->
+        if (db.count("SELECT COUNT(*) FROM removal WHERE batch=?", "$batch") != 0) {
+            db.delete("remove_items", null, null); db.delete("removal", null, null)
+        }
+    }
     fun paths(account: Long): Set<String> = readableDatabase.query("uploads", arrayOf("path"), "account=?", arrayOf("$account"), null, null, null).use { c ->
         buildSet { while (c.moveToNext()) add(c.getString(0)) }
     }
@@ -44,26 +91,39 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         try { op(db); db.setTransactionSuccessful() } finally { db.endTransaction() }
     }
     fun newBatch(account: Long, channel: Channel, items: List<Media>) = tx { db ->
+        check(db.count("SELECT COUNT(*) FROM batch WHERE running=1") == 0 && db.count("SELECT COUNT(*) FROM removal") == 0) { "Resume the previous batch first" }
+        for (m in items) check(db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=?", "$account", m.path) == 0) { "Check the earlier upload for ${m.name}" }
         db.delete("batch", null, null); db.delete("queue", null, null)
         db.execSQL("INSERT INTO batch VALUES (?, ?, ?, 0, 1)", arrayOf<Any>(account, channel.json().toString(), System.currentTimeMillis()))
-        for (m in items.distinctBy { it.id }) db.execSQL("INSERT INTO queue (id, uri, folder, name, mime, bytes, taken, modified, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            arrayOf<Any>(m.id, m.uri, m.directory, m.name, m.mime, m.bytes, m.taken, m.modified, if (m.tooLarge) Status.BIG.name else Status.QUEUED.name))
+        for (m in items.distinctBy { it.id }) db.execSQL("INSERT INTO queue (id, uri, folder, name, mime, bytes, taken, modified, status, generation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            arrayOf<Any>(m.id, m.uri, m.directory, m.name, m.mime, m.bytes, m.taken, m.modified, if (m.tooLarge) Status.BIG.name else Status.QUEUED.name, m.generation))
     }
     fun retry() = tx { db ->
-        db.execSQL("UPDATE queue SET status='QUEUED' WHERE status='FAILED' AND removed=0")
+        db.execSQL("UPDATE queue SET status='QUEUED' WHERE status IN ('FAILED','UNKNOWN') AND removed=0")
         db.execSQL("UPDATE batch SET running=1")
     }
     private fun mark(id: Long, column: String, value: String) {
         writableDatabase.update("queue", ContentValues().apply { put(column, value) }, "id=?", arrayOf("$id"))
     }
-    fun creating(id: Long) = mark(id, "creating", "1")
-    fun received(id: Long, block: Long) = tx { it.execSQL("UPDATE queue SET creating=0, block=? WHERE id=?", arrayOf(block, id)) }
-    fun failed(id: Long, uncertain: Boolean = false) = tx {
-        it.execSQL("UPDATE queue SET creating=0, status=? WHERE id=?", arrayOf<Any>(if (uncertain) Status.UNKNOWN.name else Status.FAILED.name, id))
+    fun creating(account: Long, channel: Long, media: Media, marker: String) = tx {
+        it.execSQL("INSERT INTO ambiguity VALUES (?,?,?,?)", arrayOf<Any>(account, media.path, channel, marker))
+        it.execSQL("UPDATE queue SET creating=1, marker=? WHERE id=?", arrayOf<Any>(marker, media.id))
     }
-    fun success(account: Long, media: Media) = tx {
+    fun safe(account: Long, media: Media) = tx { it.execSQL("DELETE FROM ambiguity WHERE account=? AND path=?", arrayOf<Any>(account, media.path)) }
+    fun ambiguous(account: Long): Set<String> = readableDatabase.rawQuery("SELECT path FROM ambiguity WHERE account=?", arrayOf("$account")).use { c ->
+        buildSet { while (c.moveToNext()) add(c.getString(0)) }
+    }
+    fun terminal(id: Long) = tx { it.execSQL("UPDATE queue SET creating=0, block=0, marker='', status='FAILED' WHERE id=?", arrayOf(id)) }
+    fun received(account: Long, media: Media, block: Long) = tx {
+        it.execSQL("DELETE FROM ambiguity WHERE account=? AND path=?", arrayOf<Any>(account, media.path))
+        it.execSQL("UPDATE queue SET creating=0, block=? WHERE id=?", arrayOf<Any>(block, media.id))
+    }
+    fun failed(id: Long, uncertain: Boolean = false) = tx {
+        it.execSQL("UPDATE queue SET creating=?, status=? WHERE id=?", arrayOf<Any>(if (uncertain) 1 else 0, if (uncertain) Status.UNKNOWN.name else Status.FAILED.name, id))
+    }
+    fun success(account: Long, media: Media, verified: Boolean) = tx {
         it.execSQL("INSERT OR IGNORE INTO uploads VALUES (?, ?)", arrayOf<Any>(account, media.path))
-        it.execSQL("UPDATE queue SET status='SENT' WHERE id=?", arrayOf(media.id))
+        it.execSQL("UPDATE queue SET status='SENT', verified=? WHERE id=?", arrayOf<Any>(if (verified) 1 else 0, media.id))
     }
     fun deleted(ids: List<Long>) = tx { db -> ids.forEach { db.execSQL("UPDATE queue SET removed=1 WHERE id=?", arrayOf(it)) } }
     fun finish(elapsed: Long) { writableDatabase.execSQL("UPDATE batch SET running=0, elapsed=elapsed+?", arrayOf(elapsed)) }
@@ -73,8 +133,8 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
     fun entries(): List<Entry> = readableDatabase.rawQuery("SELECT * FROM queue ORDER BY taken DESC, id DESC", null).use { c ->
         buildList { while (c.moveToNext()) add(c.entry()) }
     }
-    private fun Cursor.entry() = Entry(Media(getLong(0), getString(1), getString(2), getString(3), getString(4), getLong(5), getLong(6), getLong(7)),
-        Status.valueOf(getString(8)), getLong(9), getInt(10) != 0, getInt(11) != 0)
+    private fun Cursor.entry() = Entry(Media(getLong(0), getString(1), getString(2), getString(3), getString(4), getLong(5), getLong(6), getLong(7), getLong(14)),
+        Status.valueOf(getString(8)), getLong(9), getInt(10) != 0, getInt(11) != 0, getString(12), getInt(13) != 0)
 }
 
 internal class CamApp : Application() {
@@ -85,6 +145,18 @@ internal class CamApp : Application() {
     val store = MutableStateFlow(0L)
     val transfer = MutableStateFlow(Transfer())
     val active = MutableStateFlow(false)
+    val background = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val signingIn = MutableStateFlow(false)
+    val callbackResult = MutableStateFlow<String?>(null)
+    fun callback(uri: Uri) {
+        if (signingIn.value) return
+        signingIn.value = true
+        background.launch {
+            try { callbackResult.value = auth.finish(uri).name }
+            catch (e: Exception) { if (e is CancellationException) throw e; callbackResult.value = "ERROR" }
+            finally { signingIn.value = false }
+        }
+    }
     val uploadIssue = MutableStateFlow<Int?>(null)
     fun changed() { store.value += 1 }
     fun recent(user: Long): List<Channel> = runCatching {
@@ -140,75 +212,83 @@ internal class UploadService : Service() {
         val start = SystemClock.elapsedRealtime()
         val entries = app.db.entries().filter { it.status != Status.BIG && !it.removed }
         var done = entries.count { it.status == Status.SENT }
-        for (group in entries.filter { it.status == Status.QUEUED }.chunked(16)) {
+        for (entry in entries.filter { it.status == Status.QUEUED }) {
             currentCoroutineContext().ensureActive()
-            val fresh = group.filter { it.block == 0L && !it.creating && matchesMedia(contentResolver, it.media) }
-            var tickets = emptyMap<Long, Ticket>()
-            if (fresh.isNotEmpty()) {
-                val first = fresh.first().media.id
-                app.transfer.value = Transfer(first, finishing = true)
-                try {
-                    tickets = fresh.zip(app.arena.presign(fresh.map { it.media }) { w -> app.transfer.value = Transfer(first, waiting = w > 0, finishing = true) })
-                        .associate { (e,t) -> e.media.id to t }
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    if (e is HttpError && e.status == 401) throw e
-                }
-            }
-            for (entry in group) {
-                currentCoroutineContext().ensureActive()
-                val m = entry.media
-                val wait = { w: Long -> app.transfer.value = app.transfer.value.copy(id = m.id, waiting = w > 0) }
-                var creating = entry.creating
-                try {
-                    if (creating) {
-                        app.db.failed(m.id, uncertain = true)
-                        continue
+            val m = entry.media
+            val wait = { w: Long -> app.transfer.value = app.transfer.value.copy(id = m.id, waiting = w > 0) }
+            val original = { checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(m.uri)))) }
+            var creating = entry.creating
+            var blockId = entry.block
+            try {
+                var state = when {
+                    creating -> {
+                        val found = app.arena.findUpload(batch.channel.id, batch.account, entry.marker, wait)
+                        if (found == null) { app.db.failed(m.id, uncertain = true); continue }
+                        blockId = found.id
+                        app.db.received(batch.account, m, found.id)
+                        creating = false
+                        found
                     }
-                    var state = if (entry.block > 0) app.arena.block(entry.block, wait) else {
-                        if (!matchesMedia(contentResolver, m)) throw IllegalStateException()
-                        val ticket = tickets[m.id] ?: app.arena.presign(listOf(m), wait).single()
+                    blockId > 0 -> app.arena.block(blockId, wait)
+                    else -> {
+                        check(matchesMedia(contentResolver, m))
                         val began = SystemClock.elapsedRealtime()
                         var last = began - 200
                         app.transfer.value = Transfer(m.id)
-                        app.arena.put(ticket, m.bytes, {
-                            checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(m.uri))))
-                        }) { bytes ->
+                        suspend fun send(ticket: Ticket) = app.arena.put(ticket, m.bytes, original) { bytes ->
                             val now = SystemClock.elapsedRealtime()
                             if (bytes == m.bytes || now - last >= 150) {
                                 last = now
                                 app.transfer.value = Transfer(m.id, bytes, bytes * 1000.0 / (now - began).coerceAtLeast(1))
                             }
                         }
-                        if (!matchesMedia(contentResolver, m)) throw IllegalStateException()
+                        // Fetch immediately before PUT. Retry an expired cloud ticket once, before any block exists.
+                        var ticket = app.arena.presign(listOf(m), wait).single()
+                        try { send(ticket) }
+                        catch (e: HttpError) {
+                            if (e.status !in setOf(400, 403) || !e.storage) throw e
+                            ticket = app.arena.presign(listOf(m), wait).single()
+                            send(ticket)
+                        }
+                        currentCoroutineContext().ensureActive()
+                        check(matchesMedia(contentResolver, m))
                         app.transfer.value = Transfer(m.id, m.bytes, finishing = true)
-                        app.db.creating(m.id)
+                        val marker = java.util.UUID.randomUUID().toString()
+                        app.db.creating(batch.account, batch.channel.id, m, marker)
                         creating = true
-                        val result = app.arena.create(m, batch.channel, ticket.source, wait)
-                        app.db.received(m.id, result.id)
+                        val result = app.arena.create(m, batch.channel, source = ticket.source, marker = marker, onWait = wait)
+                        app.db.received(batch.account, m, result.id)
+                        blockId = result.id
                         creating = false
                         result
                     }
-                    var polls = 0
-                    while (state.state == "processing" && polls < 10) {
-                        delay((1L shl polls).coerceAtMost(15) * 1000)
-                        polls++
-                        state = app.arena.block(state.id, wait)
-                    }
-                    if (state.state != "available" || state.type !in (if (m.video) setOf("Attachment", "Embed") else setOf("Image", "Attachment"))) throw IllegalStateException()
-                    app.db.success(batch.account, m)
-                    done++
-                    notify.notify(10, notification(done, entries.size))
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    val refused = e is HttpError && e.status in listOf(400, 401, 403, 404, 422, 429)
-                    if (e is HttpError && e.status == 401) {
-                        if (creating) app.db.received(m.id, 0L)
-                        throw e
-                    }
-                    app.db.failed(m.id, uncertain = creating && !refused)
-                } finally { app.changed() }
-            }
+                }
+                var polls = 0
+                while (state.state == "processing" && polls < 10) {
+                    delay((1L shl polls++).coerceAtMost(15) * 1000)
+                    state = app.arena.block(state.id, wait)
+                }
+                if (state.state == "failed" || (state.state == "available" && state.type !in setOf("Image", "Attachment", "Embed"))) {
+                    app.db.terminal(m.id)
+                    continue
+                }
+                check(state.state == "available")
+                check(app.arena.connected(state.id, batch.channel.id, wait))
+                val verified = matchesMedia(contentResolver, m) && app.arena.sameOriginal(state, m.bytes, original) && matchesMedia(contentResolver, m)
+                app.db.success(batch.account, m, verified)
+                done++
+                notify.notify(10, notification(done, entries.size))
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (e is HttpError && e.status == 401 && !e.storage) {
+                    if (creating && !entry.creating) app.db.received(batch.account, m, 0L)
+                    throw e
+                }
+                val refused = e is HttpError && e.status in listOf(400, 403, 404, 422, 429)
+                if (refused && creating && !entry.creating) app.db.safe(batch.account, m)
+                if (blockId > 0 && e is HttpError && e.status == 404 && e.missingBlock) app.db.terminal(m.id)
+                else app.db.failed(m.id, uncertain = creating && (entry.creating || !refused))
+            } finally { app.changed() }
         }
         app.db.finish(SystemClock.elapsedRealtime() - start)
     }

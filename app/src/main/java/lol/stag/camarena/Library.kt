@@ -13,7 +13,7 @@ import java.util.Locale
 private const val MIB = 1_048_576L
 internal data class Media(
     val id: Long, val uri: String, val directory: String, val name: String,
-    val mime: String, val bytes: Long, val taken: Long, val modified: Long
+    val mime: String, val bytes: Long, val taken: Long, val modified: Long, val generation: Long = 0
 ) {
     val path get() = directory.trimEnd('/') + "/" + name
     val isRaw get() = name.endsWith(".dng", true)
@@ -70,7 +70,7 @@ internal fun stackMedia(media: List<Media>): List<Stack> = media.groupBy { item 
 }.sortedWith(compareByDescending<Stack> { it.cover.taken }.thenByDescending { it.key })
 
 internal fun scanMedia(resolver: ContentResolver): List<Media> {
-    val cols = arrayOf("_id", "relative_path", "_display_name", "mime_type", "_size", "datetaken", "date_modified", "date_added", "media_type")
+    val cols = arrayOf("_id", "relative_path", "_display_name", "mime_type", "_size", "datetaken", "date_modified", "date_added", "media_type", "generation_modified")
     val table = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
     return resolver.query(table, cols, "(media_type=1 OR media_type=3) AND is_pending=0 AND is_trashed=0", null, "datetaken DESC")?.use { cur ->
         buildList {
@@ -83,14 +83,14 @@ internal fun scanMedia(resolver: ContentResolver): List<Media> {
                 val mime = cur.getString(3) ?: if (image) "image/*" else "video/*"
                 val modified = cur.getLong(6)
                 val taken = cur.getLong(5).takeIf { it > 0 } ?: (modified.takeIf { it > 0 } ?: cur.getLong(7)) * 1000
-                add(Media(id, ContentUris.withAppendedId(typed, id).toString(), directory, name, mime, cur.getLong(4), taken, modified))
+                add(Media(id, ContentUris.withAppendedId(typed, id).toString(), directory, name, mime, cur.getLong(4), taken, modified, cur.getLong(9)))
             }
         }
     } ?: emptyList()
 }
 
 internal fun matchesMedia(resolver: ContentResolver, item: Media): Boolean = runCatching {
-    resolver.query(Uri.parse(item.uri), arrayOf("relative_path", "_display_name", "_size", "date_modified", "is_trashed"), null, null, null)?.use { c ->
-        c.moveToFirst() && c.getString(0) == item.directory && c.getString(1) == item.name && c.getLong(2) == item.bytes && c.getLong(3) == item.modified && c.getInt(4) == 0
+    resolver.query(Uri.parse(item.uri), arrayOf("relative_path", "_display_name", "_size", "date_modified", "is_trashed", "generation_modified"), null, null, null)?.use { c ->
+        c.moveToFirst() && c.getString(0) == item.directory && c.getString(1) == item.name && c.getLong(2) == item.bytes && c.getLong(3) == item.modified && c.getInt(4) == 0 && item.generation != 0L && c.getLong(5) == item.generation
     } ?: false
 }.getOrDefault(false)

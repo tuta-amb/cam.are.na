@@ -6,6 +6,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,6 +36,12 @@ private const val API = "https://api.are.na/v3"
 private const val TEMP = "https://s3.amazonaws.com/arena_images-temp/"
 private fun String.encoded() = URLEncoder.encode(this, "UTF-8").replace("+", "%20")
 internal fun JSONObject.stringOrNull(key: String) = optString(key).takeIf { !isNull(key) && it.isNotBlank() }
+
+internal fun isCallbackRoute(scheme: String?, host: String?, path: String?, opaque: Boolean, hasFragment: Boolean) =
+    !opaque && !hasFragment && ((scheme == "https" && host == "tuta-amb.github.io" && path == "/cam.are.na/oauth-callback") ||
+        (scheme == "cam.are.na" && host == "oauth" && path.isNullOrEmpty()))
+
+internal enum class AuthResult { SUCCESS, IGNORED, EXPIRED, CANCELED, ERROR }
 
 internal class Auth(context: Context) {
     private val preferences = context.getSharedPreferences("sign-in", Context.MODE_PRIVATE)
@@ -70,24 +78,25 @@ internal class Auth(context: Context) {
         if (preferences.getString("state", null) != state || preferences.getString("verifier", null) != verifier) return false
         return preferences.edit().remove("state").remove("verifier").remove("started").commit()
     }
+    @Synchronized fun cancelStart() { preferences.edit().remove("state").remove("verifier").remove("started").apply() }
     suspend fun finish(uri: Uri) = withContext(Dispatchers.IO) {
-        val web = uri.scheme == "https" && uri.encodedAuthority == "tuta-amb.github.io" && uri.encodedPath == "/cam.are.na/oauth-callback"
-        val fallback = uri.scheme == "cam.are.na" && uri.encodedAuthority == "oauth" && uri.path.isNullOrEmpty()
-        if ((!web && !fallback) || uri.isOpaque || uri.fragment != null) return@withContext false
-        val state = preferences.getString("state", null) ?: return@withContext false
+        if (!isCallbackRoute(uri.scheme, uri.encodedAuthority, uri.encodedPath, uri.isOpaque, uri.fragment != null)) return@withContext AuthResult.IGNORED
+        val state = preferences.getString("state", null) ?: return@withContext AuthResult.IGNORED
         val expectedAge = System.currentTimeMillis() - preferences.getLong("started", 0)
-        if (state != uri.getQueryParameters("state").singleOrNull() || expectedAge !in 0..600_000) return@withContext false
-        val verifier = preferences.getString("verifier", null) ?: return@withContext false
+        if (state != uri.getQueryParameters("state").singleOrNull()) return@withContext AuthResult.IGNORED
+        val verifier = preferences.getString("verifier", null) ?: return@withContext AuthResult.IGNORED
         val code = uri.getQueryParameters("code").singleOrNull()?.takeIf { it.length in 1..2048 }
-        if (!consumeState(state, verifier)) return@withContext false
-        if (code == null) throw IOException("Sign-in was canceled")
+        if (!consumeState(state, verifier)) return@withContext AuthResult.IGNORED
+        if (expectedAge !in 0..600_000) return@withContext AuthResult.EXPIRED
+        if (uri.getQueryParameters("error").isNotEmpty()) return@withContext if (uri.getQueryParameter("error") == "access_denied") AuthResult.CANCELED else AuthResult.ERROR
+        if (code == null) return@withContext AuthResult.ERROR
         val form = mapOf("grant_type" to "authorization_code", "client_id" to CLIENT, "code" to code,
             "redirect_uri" to REDIRECT, "code_verifier" to verifier).entries.joinToString("&") { "${it.key}=${it.value.encoded()}" }
         val value = response("$API/oauth/token", "POST", mime = "application/x-www-form-urlencoded", data = form.encodeToByteArray()).body.getString("access_token")
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
         val enc = Base64.getEncoder()
         check(preferences.edit().putString("session", enc.encodeToString(cipher.iv) + ":" + enc.encodeToString(cipher.doFinal(value.encodeToByteArray()))).commit())
-        true
+        AuthResult.SUCCESS
     }
 }
 
@@ -102,17 +111,19 @@ internal data class Channel(val id: Long, val title: String, val slug: String, v
     }
 }
 
-internal fun channelInput(input: String): String? {
+private val channelPart = Regex("[a-zA-Z0-9_-]{1,200}")
+private fun urlChannelParts(input: String): List<String> {
     val text = input.trim()
-    if (text.matches(Regex("[0-9]{1,18}"))) return text
-    val url = runCatching { URI(if (text.startsWith("are.na/") || text.startsWith("www.are.na/")) "https://$text" else text) }.getOrNull() ?: return null
-    if (url.scheme != "https" || url.host !in listOf("www.are.na", "are.na") || url.userInfo != null || url.port != -1) return null
-    val parts = url.path.trim('/').split('/')
-    return parts.lastOrNull()?.takeIf { parts.size == 2 && it.matches(Regex("[a-zA-Z0-9_-]{1,200}")) }
+    val url = runCatching { URI(if (text.startsWith("are.na/") || text.startsWith("www.are.na/")) "https://$text" else text) }.getOrNull() ?: return emptyList()
+    if (url.scheme != "https" || url.host !in listOf("www.are.na", "are.na") || url.userInfo != null || url.port != -1) return emptyList()
+    return url.path.trim('/').split('/').takeIf { it.size == 2 && it.all(channelPart::matches) }.orEmpty()
 }
+internal fun channelInput(input: String): String? = input.trim().takeIf { it.matches(Regex("[0-9]{1,18}")) } ?: urlChannelParts(input).getOrNull(1)
+internal fun channelOwner(input: String): String? = urlChannelParts(input).firstOrNull()
 
-internal class HttpError(val status: Int, val retryAfter: Long?) : IOException("Request failed ($status)")
-private data class Reply(val body: JSONObject, val left: Int?, val after: Long?)
+internal data class Budget(val bucket: String?, val remaining: Int?, val reset: Long?, val cost: Int?)
+internal class HttpError(val status: Int, val retryAfter: Long?, val budget: Budget? = null, val storage: Boolean = false, val missingBlock: Boolean = false) : IOException("Request failed ($status)")
+private data class Reply(val body: JSONObject, val budget: Budget)
 private fun retrySeconds(value: String?) = value?.toLongOrNull() ?: value?.let {
     runCatching { (ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - System.currentTimeMillis() + 999) / 1000 }.getOrNull()
 }
@@ -149,42 +160,63 @@ private fun response(url: String, method: String, token: String? = null, mime: S
         }
         val code = c.responseCode
         val after = retrySeconds(c.getHeaderField("Retry-After"))
-        if (code !in 200..299) throw HttpError(code, after)
+        val budget = Budget(c.getHeaderField("X-RateLimit-Bucket"), c.getHeaderField("X-RateLimit-Remaining")?.toIntOrNull(),
+            c.getHeaderField("X-RateLimit-Reset")?.toLongOrNull(), c.getHeaderField("X-RateLimit-Cost")?.toIntOrNull())
+        if (code !in 200..299) throw HttpError(code, after, budget, storage = stream != null)
         val body = if (stream != null) JSONObject() else c.inputStream.bufferedReader().use { JSONObject(it.readText()) }
-        return Reply(body, c.getHeaderField("X-RateLimit-Remaining")?.toIntOrNull(), after)
+        return Reply(body, budget)
     } finally { c.disconnect() }
 }
 
 internal data class Ticket(val url: String, val key: String, val mime: String) {
     val source get() = TEMP + key.split('/').joinToString("/") { it.encoded() }
 }
-internal data class Block(val id: Long, val state: String, val type: String)
+internal data class Block(val id: Long, val state: String, val type: String, val original: String? = null)
 
 internal class Arena(private val auth: Auth) {
-    private val gate = Mutex()
-    private var blockedUntil = 0L
-    private val writeTimes = ArrayDeque<Long>()
-    private var limit = 300
-    private var minute = 30
-    suspend fun request(path: String, data: JSONObject? = null, onWait: (Long) -> Unit = {}): JSONObject = gate.withLock {
+    private val readGate = Mutex()
+    private val writeGate = Mutex()
+    private val blocked = mutableMapOf<String, Long>()
+    private val writeTimes = ArrayDeque<Pair<Long, Int>>()
+    @Volatile private var limit = 300
+    @Volatile private var minute = 30
+    private fun now() = android.os.SystemClock.elapsedRealtime()
+    private fun waitForReset(budget: Budget?) = budget?.reset?.let { (it * 1000 - System.currentTimeMillis()).coerceIn(0L, 3_600_000L) }
+    private fun pause(bucket: String, until: Long) = synchronized(blocked) { blocked[bucket] = maxOf(blocked[bucket] ?: 0, until) }
+    suspend fun request(path: String, data: JSONObject? = null, onWait: (Long) -> Unit = {}, units: Int = 1): JSONObject =
+        (if (data == null) readGate else writeGate).withLock {
+        val write = data != null
+        val buckets = if (write) listOf("write-minute", "write-hour") else listOf("read-minute")
         var tries = 0
+        fun localUntil(window: Long, allowance: Int, at: Long): Long {
+            var used = writeTimes.filter { it.first > at - window }.sumOf { it.second }
+            if (used + units <= allowance) return 0
+            for ((time, count) in writeTimes) if (time > at - window) {
+                used -= count
+                if (used + units <= allowance) return time + window
+            }
+            return at + window
+        }
         while (true) {
-            val now = android.os.SystemClock.elapsedRealtime()
-            while (writeTimes.firstOrNull()?.let { it <= now - 3_600_000 } == true) writeTimes.removeFirst()
-            val writesThisMinute = writeTimes.count { it > now - 60_000 }
-            val wait = maxOf(blockedUntil, if (data != null && writeTimes.size >= limit) writeTimes.first() + 3_600_000 else 0,
-                if (data != null && writesThisMinute >= minute) writeTimes[writeTimes.size - writesThisMinute] + 60_000 else 0) - now
+            val at = now()
+            if (write) while (writeTimes.firstOrNull()?.first?.let { it <= at - 3_600_000 } == true) writeTimes.removeFirst()
+            val remote = synchronized(blocked) { buckets.maxOf { blocked[it] ?: 0 } }
+            val wait = maxOf(remote, if (write) localUntil(60_000, minute, at) else 0,
+                if (write) localUntil(3_600_000, limit, at) else 0) - at
             if (wait > 0) { onWait(wait); delay(wait); onWait(0); continue }
             val token = auth.token() ?: throw HttpError(401, null)
-            if (data != null) writeTimes.addLast(now)
+            if (write) writeTimes.addLast(at to units)
             try {
-                val reply = withContext(Dispatchers.IO) { response(API + path, if (data == null) "GET" else "POST", token,
+                val reply = withContext(Dispatchers.IO) { response(API + path, if (write) "POST" else "GET", token,
                     mime = data?.let { "application/json" }, data = data?.toString()?.encodeToByteArray()) }
-                if (reply.left == 0 && reply.after != null) blockedUntil = android.os.SystemClock.elapsedRealtime() + reply.after.coerceIn(1, 3600) * 1000
+                if (write && reply.budget.cost != null) { writeTimes.removeLast(); writeTimes.addLast(at to reply.budget.cost) }
+                if (reply.budget.remaining == 0) pause(reply.budget.bucket?.takeIf { it in buckets } ?: buckets.first(), now() + (waitForReset(reply.budget) ?: 1000))
                 return@withLock reply.body
             } catch (e: HttpError) {
-                if (e.status != 429 || tries >= 8) throw e
-                blockedUntil = android.os.SystemClock.elapsedRealtime() + (e.retryAfter ?: (2L shl tries)).coerceIn(1, 3600) * 1000
+                if (e.status != 429 || tries >= 3) throw e
+                val ms = e.retryAfter?.coerceIn(1, 3600)?.times(1000) ?: waitForReset(e.budget) ?: ((2L shl tries) * 1000)
+                pause(e.budget?.bucket?.takeIf { it in buckets } ?: buckets.first(), now() + ms.coerceAtLeast(1000))
+                if (write) writeTimes.removeLast()
                 tries++
             }
         }
@@ -205,6 +237,7 @@ internal class Arena(private val auth: Auth) {
             emit((0 until data.length()).map { Channel.parse(data.getJSONObject(it)) })
             val next = o.optJSONObject("meta")?.optInt("next_page") ?: 0
             if (next <= page) break
+            delay(300)
             page = next
         }
     }
@@ -216,7 +249,7 @@ internal class Arena(private val auth: Auth) {
     suspend fun presign(items: List<Media>, onWait: (Long) -> Unit): List<Ticket> {
         if (BuildConfig.DEMO) return items.map { Ticket("", "fixture", it.uploadMime) }
         val files = JSONArray(items.map { JSONObject().put("filename", it.uploadName).put("content_type", it.uploadMime) })
-        val list = request("/uploads/presign", JSONObject().put("files", files), onWait).getJSONArray("files")
+        val list = request("/uploads/presign", JSONObject().put("files", files), onWait, units = items.size).getJSONArray("files")
         if (list.length() != items.size) throw IOException("Upload could not start")
         return (0 until list.length()).map { i -> list.getJSONObject(i).let { Ticket(it.getString("upload_url"), it.getString("key"), it.getString("content_type")) } }
     }
@@ -233,10 +266,64 @@ internal class Arena(private val auth: Auth) {
         response(ticket.url, "PUT", mime = ticket.mime, stream = read, size = size, progress = progress)
         Unit
     }
-    private fun block(o: JSONObject) = Block(o.getLong("id"), o.getString("state"), o.getString("type"))
-    suspend fun create(item: Media, channel: Channel, source: String, onWait: (Long) -> Unit): Block = if (BuildConfig.DEMO) Block(item.id, "available", if (item.video) "Attachment" else "Image") else block(request("/blocks", JSONObject()
+    private fun block(o: JSONObject) = Block(o.getLong("id"), o.getString("state"), o.getString("type"),
+        o.optJSONObject("attachment")?.stringOrNull("url") ?: o.optJSONObject("image")?.stringOrNull("src"))
+    suspend fun create(item: Media, channel: Channel, source: String, marker: String, onWait: (Long) -> Unit): Block =
+        if (BuildConfig.DEMO) Block(item.id, "available", if (item.video) "Attachment" else "Image") else block(request("/blocks", JSONObject()
         .put("value", source).put("title", item.title).put("description", item.description())
-        .put("metadata", JSONObject().put("relative_path", item.path))
+        .put("metadata", JSONObject().put("relative_path", item.path).put("cam_upload_id", marker))
         .put("channels", JSONArray().put(JSONObject().put("id", channel.id))), onWait))
-    suspend fun block(id: Long, onWait: (Long) -> Unit) = block(request("/blocks/$id", onWait = onWait))
+    suspend fun block(id: Long, onWait: (Long) -> Unit) = try { block(request("/blocks/$id", onWait = onWait)) }
+    catch (e: HttpError) { if (e.status != 404) throw e else throw HttpError(404, null, missingBlock = true) }
+    private suspend fun find(path: String, maxPages: Int, wait: (Long) -> Unit, match: (JSONObject) -> Boolean): JSONObject? {
+        for (page in 1..maxPages) {
+            if (page > 1) delay(300)
+            val o = request("$path?per=100&page=$page", onWait = wait)
+            val data = o.getJSONArray("data")
+            for (i in 0 until data.length()) data.getJSONObject(i).let { if (match(it)) return it }
+            if ((o.optJSONObject("meta")?.optInt("next_page") ?: 0) <= page) break
+        }
+        return null  // Absence in this window is never permission to create a duplicate.
+    }
+    suspend fun findUpload(channel: Long, owner: Long, marker: String, wait: (Long) -> Unit): Block? {
+        if (BuildConfig.DEMO || marker.isBlank()) return null
+        return find("/channels/$channel/contents", 3, wait) {
+            it.optJSONObject("metadata")?.optString("cam_upload_id") == marker && it.optJSONObject("user")?.optLong("id") == owner
+        }?.let { block(it.getLong("id"), wait) }
+    }
+    suspend fun connected(block: Long, channel: Long, wait: (Long) -> Unit): Boolean = BuildConfig.DEMO ||
+        find("/blocks/$block/connections", 3, wait) { it.optLong("id") == channel } != null
+    suspend fun sameOriginal(block: Block, size: Long, local: () -> InputStream): Boolean = withContext(Dispatchers.IO) {
+        if (BuildConfig.DEMO) return@withContext true
+        val url = block.original ?: return@withContext false
+        try {
+            val uri = URI(url)
+            // Never treat a thumbnail, arbitrary URL, redirected URL or temporary upload as an original.
+            val hosts = setOf("attachments.are.na", "images.are.na", "d2w9rnfcy7mm78.cloudfront.net", "d1v7jayx2s9clc.cloudfront.net")
+            if (uri.scheme != "https" || uri.host !in hosts || uri.userInfo != null || uri.port != -1) return@withContext false
+            val c = (URL(url).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false; connectTimeout = 15_000; readTimeout = 20_000
+                setRequestProperty("Accept-Encoding", "identity")
+            }
+            try {
+                if (c.responseCode != 200 || (c.contentLengthLong >= 0 && c.contentLengthLong != size)) return@withContext false
+                val remote = c.inputStream.buffered(); val left = ByteArray(65536); val right = ByteArray(left.size)
+                remote.use { r -> local().buffered().use { l ->
+                    var seen = 0L
+                    while (seen < size) {
+                        currentCoroutineContext().ensureActive()
+                        val count = minOf(left.size.toLong(), size - seen).toInt()
+                        fun fill(stream: InputStream, buf: ByteArray): Boolean {
+                            var n = 0
+                            while (n < count) { val got = stream.read(buf, n, count - n); if (got <= 0) return false; n += got }
+                            return true
+                        }
+                        if (!fill(l, left) || !fill(r, right) || (0 until count).any { left[it] != right[it] }) return@withContext false
+                        seen += count
+                    }
+                    l.read() == -1 && r.read() == -1
+                } }
+            } finally { c.disconnect() }
+        } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; false }
+    }
 }

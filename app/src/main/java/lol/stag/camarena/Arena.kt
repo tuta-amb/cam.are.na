@@ -124,12 +124,13 @@ internal fun channelOwner(input: String): String? = urlChannelParts(input).first
 
 internal data class Budget(val bucket: String?, val remaining: Int?, val reset: Long?, val cost: Int?)
 internal class HttpError(val status: Int, val retryAfter: Long?, val budget: Budget? = null, val storage: Boolean = false, val missingBlock: Boolean = false) : IOException("Request failed ($status)")
-private data class Reply(val body: JSONObject, val budget: Budget)
+private data class Reply(val body: JSONObject, val budget: Budget, val sendMs: Long = 0)
 private fun retrySeconds(value: String?) = value?.toLongOrNull() ?: value?.let {
     runCatching { (ZonedDateTime.parse(it, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() - System.currentTimeMillis() + 999) / 1000 }.getOrNull()
 }
 private fun response(url: String, method: String, token: String? = null, mime: String? = null, data: ByteArray? = null,
     stream: (() -> InputStream)? = null, size: Long = 0, progress: (Long) -> Unit = {}): Reply {
+    var sendingSince = 0L
     val c = (URL(url).openConnection() as HttpURLConnection).apply {
         requestMethod = method
         instanceFollowRedirects = false
@@ -146,6 +147,7 @@ private fun response(url: String, method: String, token: String? = null, mime: S
             if (data != null) c.outputStream.use { it.write(data) }
             else checkNotNull(stream).invoke().use { input ->
                 c.outputStream.use { out ->
+                    sendingSince = System.nanoTime()  // connected; bytes start now
                     val buf = ByteArray(65_536)
                     var sent = 0L
                     while (true) {
@@ -160,12 +162,13 @@ private fun response(url: String, method: String, token: String? = null, mime: S
             }
         }
         val code = c.responseCode
+        val sendMs = if (stream == null) 0L else ((System.nanoTime() - sendingSince) / 1_000_000).coerceAtLeast(1)
         val after = retrySeconds(c.getHeaderField("Retry-After"))
         val budget = Budget(c.getHeaderField("X-RateLimit-Bucket"), c.getHeaderField("X-RateLimit-Remaining")?.toIntOrNull(),
             c.getHeaderField("X-RateLimit-Reset")?.toLongOrNull(), c.getHeaderField("X-RateLimit-Cost")?.toIntOrNull())
         if (code !in 200..299) throw HttpError(code, after, budget, storage = stream != null)
         val body = if (stream != null) JSONObject() else c.inputStream.bufferedReader().use { JSONObject(it.readText()) }
-        return Reply(body, budget)
+        return Reply(body, budget, sendMs)
     } finally { c.disconnect() }
 }
 
@@ -276,18 +279,18 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
         if (list.length() != items.size) throw IOException("Upload could not start")
         return (0 until list.length()).map { i -> list.getJSONObject(i).let { Ticket(it.getString("upload_url"), it.getString("key"), it.getString("content_type")) } }
     }
-    suspend fun put(ticket: Ticket, size: Long, read: () -> InputStream, progress: (Long) -> Unit) = withContext(Dispatchers.IO) {
+    /** Returns the milliseconds spent sending the file, without connection setup. */
+    suspend fun put(ticket: Ticket, size: Long, read: () -> InputStream, progress: (Long) -> Unit): Long = withContext(Dispatchers.IO) {
         if (BuildConfig.DEMO) {
             val stored = File(previewCache, ticket.key)
             stored.outputStream().use { file -> read().use { check(it.copyTo(file) == size) } }
             repeat(30) { i -> delay(200); progress(size * (i + 1) / 30) }
-            return@withContext
+            return@withContext 6000L
         }
         val u = URI(ticket.url)
         check(u.scheme == "https" && u.userInfo == null && u.port == -1 &&
             (u.host == "s3.amazonaws.com" || u.host.matches(Regex("(?:arena_images-temp\\.)?s3[.-][a-z0-9-]+\\.amazonaws\\.com")) || u.host == "arena_images-temp.s3.amazonaws.com"))
-        response(ticket.url, "PUT", mime = ticket.mime, stream = read, size = size, progress = progress)
-        Unit
+        response(ticket.url, "PUT", mime = ticket.mime, stream = read, size = size, progress = progress).sendMs
     }
     suspend fun create(item: Media, channel: Channel, source: String, marker: String, onWait: (Long) -> Unit,
         beforePost: () -> Unit, refused: () -> Unit): Block =

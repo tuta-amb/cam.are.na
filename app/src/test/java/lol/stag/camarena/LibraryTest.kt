@@ -102,4 +102,11 @@ class LibraryTest {
         assertFalse(same(bytes.copyOf(bytes.size - 1)))
         assertFalse(same(bytes.clone().apply { this[lastIndex] = 0 }))
     } }
+
+    @Test fun averageSpeedCountsOnlyTimedTransfers() {
+        fun entry(id: Long, status: Status, ms: Long) = Entry(Media(id, "", "DCIM/", "$id.jpg", "image/jpeg", 1_000_000, 0, 0), status, sendMs = ms)
+        val entries = listOf(entry(1, Status.SENT, 500), entry(2, Status.SENT, 1500), entry(3, Status.SENT, 0), entry(4, Status.FAILED, 9000))
+        assertEquals(1_000_000.0, averageSendSpeed(entries)!!, 0.001)
+        assertNull(averageSendSpeed(listOf(entry(3, Status.SENT, 0))))
+    }
 }

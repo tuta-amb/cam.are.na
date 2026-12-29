@@ -145,9 +145,9 @@ private fun duration(ms: Long): String {
                 Box(contentAlignment = Alignment.Center) { Glyph(if (completed.isEmpty()) R.drawable.ic_priority else R.drawable.ic_check, null, Modifier.size(46.dp)) }
             }
             Text(batch.channel.title, Modifier.padding(top = 12.dp, bottom = 22.dp), fontSize = 26.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val elapsed = batch.elapsed.coerceAtLeast(1)
+            val speed = averageSendSpeed(entries)
             StatRow("${completed.size}" to "uploaded", sizeText(bytes) to "total")
-            StatRow(duration(batch.elapsed) to "time", String.format(Locale.ROOT, "%.1f MiB/s", bytes / MIB_D * 1000 / elapsed) to "average")
+            StatRow(duration(batch.elapsed) to "time", (speed?.let { String.format(Locale.ROOT, "%.1f MiB/s", it / MIB_D) } ?: "-") to "upload speed")
             StatRow("$big" to "too large", "$failures" to "failed")
             if (unsure > 0) Text(if (unsure == 1) "1 upload may not have finished." else "$unsure uploads may not have finished.",
                 Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)

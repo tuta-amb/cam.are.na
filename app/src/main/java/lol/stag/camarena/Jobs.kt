@@ -23,7 +23,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 internal enum class Status { QUEUED, BIG, FAILED, SENT, UNKNOWN, RETRY_ALLOWED }
-internal data class Entry(val media: Media, val status: Status, val block: Long = 0, val creating: Boolean = false, val removed: Boolean = false, val marker: String = "", val verified: Boolean = false)
+internal data class Entry(val media: Media, val status: Status, val block: Long = 0, val creating: Boolean = false, val removed: Boolean = false, val marker: String = "", val verified: Boolean = false, val sendMs: Long = 0)
+/** Bytes per second over file transfers only; null when none was timed. */
+internal fun averageSendSpeed(entries: List<Entry>): Double? {
+    val timed = entries.filter { it.status == Status.SENT && it.sendMs > 0 }
+    return if (timed.isEmpty()) null else timed.sumOf { it.media.bytes } * 1000.0 / timed.sumOf { it.sendMs }
+}
 internal val Entry.needsCheck get() = !removed && (status == Status.UNKNOWN || (status == Status.SENT && block > 0 && !verified))
 internal data class Batch(val account: Long, val channel: Channel, val started: Long, val elapsed: Long = 0, val running: Boolean = false)
 internal data class Unconfirmed(val channel: Long, val marker: String)
@@ -32,11 +37,11 @@ internal data class CheckResult(val retryable: List<RetryCandidate>, val unable:
 internal data class Removal(val batch: Long, val permanent: Boolean, val total: Int, val done: Int, val skipped: Int, val inflight: Boolean, val request: String = "")
 internal data class Transfer(val id: Long = -1, val bytes: Long = 0, val speed: Double = 0.0, val waiting: Boolean = false, val finishing: Boolean = false, val checking: Boolean = false)
 
-internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqlite", null, 5) {
+internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqlite", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE uploads (account INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(account,path))")
         db.execSQL("CREATE TABLE batch (account INTEGER NOT NULL, channel TEXT NOT NULL, started INTEGER NOT NULL, elapsed INTEGER NOT NULL, running INTEGER NOT NULL)")
-        db.execSQL("CREATE TABLE queue (id INTEGER PRIMARY KEY, uri TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, taken INTEGER NOT NULL, modified INTEGER NOT NULL, status TEXT NOT NULL, block INTEGER NOT NULL DEFAULT 0, creating INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, marker TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0, volume_version TEXT NOT NULL DEFAULT '', generation_added INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE queue (id INTEGER PRIMARY KEY, uri TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, taken INTEGER NOT NULL, modified INTEGER NOT NULL, status TEXT NOT NULL, block INTEGER NOT NULL DEFAULT 0, creating INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, marker TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0, volume_version TEXT NOT NULL DEFAULT '', generation_added INTEGER NOT NULL DEFAULT 0, send_ms INTEGER NOT NULL DEFAULT 0)")
         createRemoval(db)
     }
     private fun createRemoval(db: SQLiteDatabase) {
@@ -59,6 +64,7 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
             db.execSQL("ALTER TABLE queue ADD COLUMN generation_added INTEGER NOT NULL DEFAULT 0")
             if (oldVersion >= 2) db.execSQL("ALTER TABLE removal ADD COLUMN request TEXT NOT NULL DEFAULT ''")
         }
+        if (oldVersion < 6) db.execSQL("ALTER TABLE queue ADD COLUMN send_ms INTEGER NOT NULL DEFAULT 0")
     }
     private fun SQLiteDatabase.count(sql: String, vararg args: String) = rawQuery(sql, args).use { c -> c.moveToFirst(); c.getInt(0) }
     fun removal(): Removal? = readableDatabase.rawQuery("SELECT * FROM removal", null).use { c ->
@@ -205,6 +211,7 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
             db.execSQL("UPDATE queue SET creating=0, marker='', status='RETRY_ALLOWED' WHERE marker=? AND status='UNKNOWN'", arrayOf(record.marker))
         }
     }
+    fun sent(id: Long, ms: Long) = tx { it.execSQL("UPDATE queue SET send_ms=? WHERE id=?", arrayOf(ms, id)) }
     fun finish(elapsed: Long) { writableDatabase.execSQL("UPDATE batch SET running=0, elapsed=elapsed+?", arrayOf(elapsed)) }
     fun batch(): Batch? = readableDatabase.rawQuery("SELECT * FROM batch", null).use { c ->
         if (!c.moveToFirst()) null else Batch(c.getLong(0), Channel.restore(JSONObject(c.getString(1))), c.getLong(2), c.getLong(3), c.getInt(4) != 0)
@@ -213,7 +220,7 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         buildList { while (c.moveToNext()) add(c.entry()) }
     }
     private fun Cursor.entry() = Entry(Media(getLong(0), getString(1), getString(2), getString(3), getString(4), getLong(5), getLong(6), getLong(7), getLong(14), getString(15), getLong(16)),
-        Status.valueOf(getString(8)), getLong(9), getInt(10) != 0, getInt(11) != 0, getString(12), getInt(13) != 0)
+        Status.valueOf(getString(8)), getLong(9), getInt(10) != 0, getInt(11) != 0, getString(12), getInt(13) != 0, getLong(17))
 }
 
 internal class CamApp : Application() {
@@ -364,12 +371,13 @@ internal class UploadService : Service() {
                         }
                         // Fetch immediately before PUT. Retry an expired cloud ticket once, before any block exists.
                         var ticket = app.arena.presign(listOf(m), wait).single()
-                        try { send(ticket) }
+                        val sendMs = try { send(ticket) }
                         catch (e: HttpError) {
                             if (e.status !in setOf(400, 403) || !e.storage) throw e
                             ticket = app.arena.presign(listOf(m), wait).single()
                             send(ticket)
                         }
+                        app.db.sent(m.id, sendMs)
                         currentCoroutineContext().ensureActive()
                         check(matchesMedia(this@UploadService, m))
                         app.transfer.value = Transfer(m.id, m.bytes, finishing = true)

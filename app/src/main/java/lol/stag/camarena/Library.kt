@@ -23,29 +23,33 @@ internal data class Media(
     val isRaw get() = name.endsWith(".dng", true)
     val video get() = mime.startsWith("video/")
     /** Formats Are.na's upload service was tested to refuse. The gallery shows them but cannot select them. */
-    val refused get() = !isRaw && (mime.lowercase(Locale.ROOT) in REFUSED_TYPES ||
+    /** Converted to MP4 just before upload. One that would lose anything is reported as unsupported instead. */
+    val matroska get() = mime.lowercase(Locale.ROOT) in MATROSKA_TYPES ||
+        (mime.endsWith("/*") || mime == "application/octet-stream") && name.endsWith(".mkv", true)
+    val refused get() = !matroska && !isRaw && (mime.lowercase(Locale.ROOT) in REFUSED_TYPES ||
         (mime.endsWith("/*") || mime == "application/octet-stream") && name.substringAfterLast('.', "").lowercase(Locale.ROOT) in REFUSED_EXTENSIONS)
     val tooLarge get() = bytes > (if (video) 250L else 25L) * MIB
-    val uploadName get() = if (isRaw) name.dropLast(4) + ".tiff" else name
+    val uploadName get() = if (isRaw) name.dropLast(4) + ".tiff" else if (matroska) "$title.mp4" else name
     // Are.na takes AVI only under its x-msvideo name; the bytes are the same.
-    val uploadMime get() = if (isRaw) "image/tiff" else if (mime.equals("video/avi", true)) "video/x-msvideo" else mime
+    val uploadMime get() = if (isRaw) "image/tiff" else if (matroska) "video/mp4" else if (mime.equals("video/avi", true)) "video/x-msvideo" else mime
     val title get() = name.substringBeforeLast('.', name).ifEmpty { name }
     fun date(zone: ZoneId = ZoneId.systemDefault()): LocalDate = Instant.ofEpochMilli(taken).atZone(zone).toLocalDate()
     fun description(zone: ZoneId = ZoneId.systemDefault()): String = stamp.withZone(zone).format(Instant.ofEpochMilli(taken))
     companion object { private val stamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.ROOT) }
 }
 
+private val MATROSKA_TYPES = setOf("video/x-matroska", "video/x-mkv")
 private val REFUSED_TYPES = setOf("image/jp2", "image/x-tga", "image/x-targa", "image/tga",
     "image/x-portable-pixmap", "image/qoi", "image/x-qoi",
     // Camera raws other than DNG.
     "image/x-canon-cr2", "image/x-canon-cr3", "image/x-nikon-nef", "image/x-nikon-nrw", "image/x-sony-arw", "image/x-fuji-raf",
     "image/x-olympus-orf", "image/x-panasonic-rw2", "image/x-panasonic-raw", "image/x-pentax-pef", "image/x-samsung-srw",
-    // Videos: the upload is refused, except Matroska, which is accepted and then fails to process.
-    "video/x-matroska", "video/x-mkv", "video/3gpp", "video/3gpp2", "video/mp2t", "video/mp2ts", "video/mp2p",
+    // Videos whose upload is refused.
+    "video/3gpp", "video/3gpp2", "video/mp2t", "video/mp2ts", "video/mp2p",
     "video/x-ms-wmv", "video/x-ms-asf", "video/x-flv")
 private val REFUSED_EXTENSIONS = setOf("jp2", "tga", "ppm", "qoi",
     "cr2", "cr3", "nef", "nrw", "arw", "raf", "orf", "rw2", "pef", "srw",
-    "mkv", "3gp", "3g2", "ts", "wmv", "flv")
+    "3gp", "3g2", "ts", "wmv", "flv")
 
 internal data class Edition(val media: Media, val label: String?, val cover: Boolean = false)
 internal data class Stack(val editions: List<Edition>) {
@@ -112,7 +116,8 @@ internal fun scanMedia(context: Context): List<Media> {
                 val mime = cur.getString(3) ?: if (image) "image/*" else "video/*"
                 val modified = cur.getLong(6)
                 val taken = cur.getLong(5).takeIf { it > 0 } ?: (modified.takeIf { it > 0 } ?: cur.getLong(7)) * 1000
-                add(Media(id, ContentUris.withAppendedId(typed, id).toString(), directory, name, mime, cur.getLong(4), taken, modified, cur.getLong(9), version, cur.getLong(10)))
+                val item = Media(id, ContentUris.withAppendedId(typed, id).toString(), directory, name, mime, cur.getLong(4), taken, modified, cur.getLong(9), version, cur.getLong(10))
+                add(item)
             }
         }
     } ?: emptyList()

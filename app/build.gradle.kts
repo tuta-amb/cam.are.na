@@ -11,8 +11,8 @@ android {
         applicationId = "lol.stag.camarena"
         minSdk = 30
         targetSdk = 36
-        versionCode = 6
-        versionName = "2.0.1"
+        versionCode = 7
+        versionName = "2.1.0"
         buildConfigField("boolean", "DEMO", demoBuild.toString())
     }
     if (demoBuild) sourceSets.getByName("main").assets.srcDir(rootProject.file("ci/fixtures"))
@@ -51,6 +51,8 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.13.1")
     // JNI is used only to render a JPEG cover from JPEG XL. The app needs no UI dependencies from this library.
     implementation("io.github.awxkee:jxl-coder:2.6.0") { isTransitive = false }
+    // Only its MP4 writer, to move MKV tracks into an MP4 without re-encoding.
+    implementation("androidx.media3:media3-muxer:1.11.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
 }

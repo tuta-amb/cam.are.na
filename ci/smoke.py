@@ -134,6 +134,13 @@ else:
         fixture = 'cover-dib.ico' if ext == 'dib.ico' else f'cover.{ext}'
         assert f'Verified {fixture}: MediaStore, JPEG, EPUB' in formats, formats
     assert 'Verified uploaded history and manual recheck' in formats, formats
+    remux = [line.split('Remux ', 1)[1] for line in formats.splitlines() if 'Remux ' in line]
+    print('\n'.join(remux))
+    for name in ('h264-aac', 'hevc-opus', 'av1-opus', 'vp9-opus', 'chapters'):
+        assert f'converted {name}.mkv' in remux, formats
+    for name in ('subs', 'two-audio', 'attachment', 'mp3', 'custom-tag'):
+        assert any(line.startswith(f'refused {name}.mkv:') for line in remux), formats
+    adb('pull', f'/sdcard/Android/data/{pkg}/files/converted', str(DEST / 'converted'))
     if sys.argv[1] == 'preview':
         tap('More'); node('Appearance'); shot('02b-menu')
         assert not menu_has('Photo access'), 'full access must not offer Photo access'

@@ -129,6 +129,7 @@ private fun duration(ms: Long): String {
     val allowed = remember(entries) { entries.count { it.status == Status.RETRY_ALLOWED && !it.removed } }
     val retryable = allowed + remember(entries) { entries.count { it.status == Status.FAILED && !it.removed } }
     val unverified = completed.count { !it.verified && !it.removed }
+    val unsupported = remember(entries) { entries.count { it.status == Status.UNSUPPORTED } }
     val total = entries.size - big
     if (batch.running || active) {
         TransferScreen(if (active) "Uploading" else "Upload paused", completed.size, total,
@@ -137,7 +138,7 @@ private fun duration(ms: Long): String {
     }
     val bytes = completed.sumOf { it.media.bytes }
     val trashCount = completed.count { it.verified && !it.removed }
-    val removable = entries.any { !it.removed && (it.status in setOf(Status.BIG, Status.FAILED) || (it.status == Status.SENT && it.verified)) }
+    val removable = entries.any { !it.removed && (it.status in setOf(Status.BIG, Status.FAILED, Status.UNSUPPORTED) || (it.status == Status.SENT && it.verified)) }
     Column(Modifier.fillMaxSize()) {
         Header("", back)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -149,6 +150,9 @@ private fun duration(ms: Long): String {
             StatRow("${completed.size}" to "uploaded", sizeText(bytes) to "total")
             StatRow(duration(batch.elapsed) to "time", (speed?.let { String.format(Locale.ROOT, "%.1f MiB/s", it / MIB_D) } ?: "-") to "upload speed")
             StatRow("$big" to "too large", "$failures" to "failed")
+            if (unsupported > 0) Text(if (unsupported == 1) "1 unsupported type. An MP4 copy would lose something, so it wasn't uploaded."
+                else "$unsupported unsupported types. MP4 copies would lose something, so they weren't uploaded.",
+                Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
             if (unsure > 0) Text(if (unsure == 1) "1 upload may not have finished." else "$unsure uploads may not have finished.",
                 Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
             if (allowed > 0) Text(if (allowed == 1) "1 file ready to retry." else "$allowed files ready to retry.",
@@ -237,13 +241,14 @@ private fun duration(ms: Long): String {
     }
 }
 
-internal data class DeletePlan(val permanent: Boolean, val sent: List<Entry>, val big: List<Entry>, val failed: List<Entry>)
+internal data class DeletePlan(val permanent: Boolean, val sent: List<Entry>, val big: List<Entry>, val failed: List<Entry>, val unsupported: List<Entry>)
 
 @Composable internal fun DeleteDialog(plan: DeletePlan, dismiss: () -> Unit, commit: (List<Media>) -> Unit) {
     var big by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
-    var confirm by remember { mutableStateOf(plan.big.isEmpty() && plan.failed.isEmpty()) }
-    val list = (plan.sent + if (big) plan.big else emptyList()) + if (failed) plan.failed else emptyList()
+    var unsupported by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(plan.big.isEmpty() && plan.failed.isEmpty() && plan.unsupported.isEmpty()) }
+    val list = (plan.sent + if (big) plan.big else emptyList()) + (if (failed) plan.failed else emptyList()) + if (unsupported) plan.unsupported else emptyList()
     val verb = if (plan.permanent) "Delete" else "Trash"
     if (!confirm) ModalBottomSheet(onDismissRequest = dismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -252,6 +257,7 @@ internal data class DeletePlan(val permanent: Boolean, val sent: List<Entry>, va
             Text("Some selected files weren't uploaded", Modifier.padding(bottom = 12.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (plan.big.isNotEmpty()) DeleteToggle("Include ${plan.big.size} too large", big) { big = it }
             if (plan.failed.isNotEmpty()) DeleteToggle("Include ${plan.failed.size} failed", failed) { failed = it }
+            if (plan.unsupported.isNotEmpty()) DeleteToggle("Include ${plan.unsupported.size} unsupported type", unsupported) { unsupported = it }
             Button(onClick = { if (plan.permanent) confirm = true else commit(list.map { it.media }) }, enabled = list.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth().padding(top = 16.dp).height(52.dp)) { Text("Continue") }
         }

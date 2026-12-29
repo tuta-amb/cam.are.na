@@ -28,7 +28,7 @@ import java.io.IOException
 import java.io.InputStream
 import java.util.concurrent.atomic.AtomicInteger
 
-internal enum class Status { QUEUED, BIG, FAILED, SENT, UNKNOWN, RETRY_ALLOWED }
+internal enum class Status { QUEUED, BIG, FAILED, SENT, UNKNOWN, RETRY_ALLOWED, UNSUPPORTED }
 internal data class Entry(val media: Media, val status: Status, val block: Long = 0, val creating: Boolean = false, val removed: Boolean = false, val marker: String = "", val verified: Boolean = false, val sendMs: Long = 0)
 /** Bytes per second over file transfers only; null when none was timed. */
 internal fun averageSendSpeed(entries: List<Entry>): Double? {
@@ -180,6 +180,7 @@ internal class JobDb(context: Context, name: String = "library.sqlite") : SQLite
         it.execSQL("DELETE FROM ambiguity WHERE account=? AND path=?", arrayOf<Any>(account, media.path))
         it.execSQL("UPDATE queue SET creating=0, block=? WHERE id=?", arrayOf<Any>(block, media.id))
     }
+    fun unsupported(id: Long) = tx { it.execSQL("UPDATE queue SET creating=0, status='UNSUPPORTED' WHERE id=?", arrayOf(id)) }
     fun failed(id: Long, uncertain: Boolean = false) = tx {
         it.execSQL("UPDATE queue SET creating=?, status=? WHERE id=?", arrayOf<Any>(if (uncertain) 1 else 0, if (uncertain) Status.UNKNOWN.name else Status.FAILED.name, id))
     }
@@ -271,7 +272,7 @@ internal class CamApp : Application() {
         if (!matchesMedia(this, media)) return false
         val original = { checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(media.uri)))) }
         onProgress(media, 0)
-        return arena.sameOriginal(block, media.bytes, original, strictNetwork = true, wrapped = media.wrapped) { onProgress(media, it) } && matchesMedia(this, media)
+        return arena.sameOriginal(block, media.bytes, original, strictNetwork = true, wrapped = media.wrapped, matroska = media.matroska) { onProgress(media, it) } && matchesMedia(this, media)
     }
     suspend fun checkFiles(account: Long, files: List<Media>, batch: Batch? = null, onProgress: (Media, Long) -> Unit = { _, _ -> }, onDone: () -> Unit = {}): CheckResult = withContext(Dispatchers.IO) {
         check(arena.me().id == account)
@@ -407,7 +408,8 @@ internal class UploadService : Service() {
                                 check(matchesMedia(this@UploadService, m))
                                 show(Transfer(m.id))
                                 val kind = m.wrapped
-                                val payload = if (kind != null) File.createTempFile("cam-send-", ".epub", cacheDir) else null
+                                val payload = if (kind != null) File.createTempFile("cam-send-", ".epub", cacheDir)
+                                    else if (m.matroska) File.createTempFile("cam-send-", ".mp4", cacheDir) else null
                                 var cover: File? = null
                                 val uploaded = try {
                                     if (payload != null && kind != null) {
@@ -418,11 +420,17 @@ internal class UploadService : Service() {
                                         } catch (e: LinkageError) { throw IOException("Could not load the image decoder", e) }
                                         writeOriginalEpub(payload, kind, m.name, m.bytes, original)
                                         check(matchesMedia(this@UploadService, m))
+                                    } else if (payload != null) {
+                                        val job = currentCoroutineContext()
+                                        withContext(Dispatchers.IO) {
+                                            remuxToMp4(contentResolver, MediaStore.setRequireOriginal(Uri.parse(m.uri)), payload) { job.ensureActive() }
+                                        }
+                                        check(matchesMedia(this@UploadService, m))
                                     }
                                     val began = SystemClock.elapsedRealtime()
                                     var last = began - 200
-                                    val sentPayload = sendPart(m.id, if (payload == null) m.uploadName else m.title + ".epub",
-                                        if (payload == null) m.uploadMime else EPUB_MIME,
+                                    val sentPayload = sendPart(m.id, if (kind == null) m.uploadName else m.title + ".epub",
+                                        if (kind == null) m.uploadMime else EPUB_MIME,
                                         payload?.length() ?: m.bytes, payload?.let { { it.inputStream() } } ?: original, wait) { bytes ->
                                         val now = SystemClock.elapsedRealtime()
                                         val shown = bytes.coerceAtMost(m.bytes)
@@ -468,7 +476,7 @@ internal class UploadService : Service() {
                         check(state.state == "available" && !awaitingCover())
                         check(app.arena.connected(state.id, batch.channel.id, wait))
                         show(Transfer(m.id, checking = true))
-                        val verified = matchesMedia(this@UploadService, m) && app.arena.sameOriginal(state, m.bytes, original, wrapped = m.wrapped) {
+                        val verified = matchesMedia(this@UploadService, m) && app.arena.sameOriginal(state, m.bytes, original, wrapped = m.wrapped, matroska = m.matroska) {
                             show(Transfer(m.id, it, checking = true))
                         } && matchesMedia(this@UploadService, m)
                         if (verified) app.arena.addOriginalDownload(state, m, original, wait)
@@ -480,7 +488,9 @@ internal class UploadService : Service() {
                         if (e is HttpError && e.status == 401 && !e.storage) {
                             throw e
                         }
-                        if (blockId > 0 && e is HttpError && e.status == 404 && e.missingBlock) app.db.terminal(m.id)
+                        // Only the converter throws this before anything is sent.
+                        if (e is NotConvertible && blockId == 0L) app.db.unsupported(m.id)
+                        else if (blockId > 0 && e is HttpError && e.status == 404 && e.missingBlock) app.db.terminal(m.id)
                         else app.db.failed(m.id, uncertain = creating)
                     } finally {
                         app.transfer.update { it - m.id }

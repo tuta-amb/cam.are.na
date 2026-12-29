@@ -14,6 +14,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
 import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
@@ -350,7 +351,7 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
     }
     suspend fun connected(block: Long, channel: Long, wait: (Long) -> Unit): Boolean = BuildConfig.DEMO ||
         find("/blocks/$block/connections", 3, wait) { it.optLong("id") == channel } != null
-    suspend fun sameOriginal(block: Block, size: Long, local: () -> InputStream, strictNetwork: Boolean = false, wrapped: WrappedImage? = null, onProgress: (Long) -> Unit = {}): Boolean = withContext(Dispatchers.IO) {
+    suspend fun sameOriginal(block: Block, size: Long, local: () -> InputStream, strictNetwork: Boolean = false, wrapped: WrappedImage? = null, matroska: Boolean = false, onProgress: (Long) -> Unit = {}): Boolean = withContext(Dispatchers.IO) {
         var lastProgress = now() - 200
         val progress: (Long) -> Unit = { seen ->
             if (seen == size || now() - lastProgress >= 150) { lastProgress = now(); onProgress(seen) }
@@ -379,7 +380,24 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
                 if (strictNetwork && (status >= 500 || status == 408 || status == 429)) throw IOException("Original unavailable")
                 if (status != 200) return@withContext false
                 val length = c.contentLengthLong
-                if (wrapped != null && block.type == "Attachment") {
+                if (matroska) {
+                    // The stored file is an MP4 copy: it must hold every frame and chapter of the MKV.
+                    val bound = size + size / 8 + (8L shl 20)
+                    if (block.type != "Attachment" || length > bound) return@withContext false
+                    val file = File.createTempFile("cam-check-", ".mp4", previewCache)
+                    try {
+                        val complete = c.inputStream.buffered().use { remote -> copyBounded(remote, file, bound) { n -> progress(n.coerceIn(0L, size - 1)) } }
+                        // The MKV is read as a file so that large ones are not held in memory.
+                        val copy = File.createTempFile("cam-check-", ".mkv", previewCache)
+                        val matches = try {
+                            complete && local().use { source -> copyBounded(source, copy, size + 1) {} } && copy.length() == size &&
+                                RandomAccessFile(copy, "r").use { a -> RandomAccessFile(file, "r").use { b ->
+                                    runCatching { checkSameContents(readMkv(a.channel), readMp4(b.channel)) }.isSuccess } }
+                        } finally { copy.delete() }
+                        if (matches) progress(size)
+                        matches
+                    } finally { file.delete() }
+                } else if (wrapped != null && block.type == "Attachment") {
                     if (!block.hasCover || size <= 0 || length > size + EPUB_OVERHEAD_LIMIT) return@withContext false
                     val file = File.createTempFile("cam-check-", ".epub", previewCache)
                     try {

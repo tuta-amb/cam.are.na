@@ -172,7 +172,8 @@ internal class MainActivity : ComponentActivity() {
         val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { location = it }
         val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
         fun removalPlan(forever: Boolean) = DeletePlan(forever, entries.filter { it.status == Status.SENT && it.verified && !it.removed },
-            entries.filter { it.status == Status.BIG && !it.removed }, entries.filter { it.status == Status.FAILED && !it.removed })
+            entries.filter { it.status == Status.BIG && !it.removed }, entries.filter { it.status == Status.FAILED && !it.removed },
+            entries.filter { it.status == Status.UNSUPPORTED && !it.removed })
         // Offered once, before the first removal. Removal works either way.
         var mediaPrompt by rememberSaveable { mutableStateOf<Boolean?>(null) }
         fun resumeRemoval() {
@@ -486,7 +487,8 @@ internal class MainActivity : ComponentActivity() {
                         scan++; app.changed()
                         if (review && recovered) delete = DeletePlan(state.operation.permanent,
                             state.remaining.filter { it.status == Status.SENT && it.verified },
-                            state.remaining.filter { it.status == Status.BIG }, state.remaining.filter { it.status == Status.FAILED })
+                            state.remaining.filter { it.status == Status.BIG }, state.remaining.filter { it.status == Status.FAILED },
+                            state.remaining.filter { it.status == Status.UNSUPPORTED })
                     }
                 }
                 AlertDialog(onDismissRequest = {}, title = { Text("Removal interrupted") },

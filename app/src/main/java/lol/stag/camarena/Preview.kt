@@ -6,6 +6,7 @@ import android.provider.MediaStore
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.util.Log
+import android.net.Uri
 import java.io.File
 import kotlinx.coroutines.runBlocking
 
@@ -110,6 +111,27 @@ internal object Preview {
             }
         }
         verifyHistory(context)
+        verifyRemux(context)
+    }
+
+    /** The real converter on real Android. Copies stay readable for the CI job to collect. */
+    private fun verifyRemux(context: Context) {
+        val kept = checkNotNull(context.getExternalFilesDir("converted"))
+        for (name in context.assets.list("mkv").orEmpty().filter { it.endsWith(".mkv") }) {
+            val source = File(context.cacheDir, name)
+            val out = File(kept, name.removeSuffix(".mkv") + ".mp4")
+            try {
+                context.assets.open("mkv/$name").use { input -> source.outputStream().use { input.copyTo(it) } }
+                remuxToMp4(context.contentResolver, Uri.fromFile(source), out)
+                Log.i("CamFormatCheck", "Remux converted $name")
+            } catch (e: NotConvertible) {
+                Log.i("CamFormatCheck", "Remux refused $name: ${e.message}")
+                out.delete()
+            } catch (e: Exception) {
+                Log.e("CamFormatCheck", "Remux crashed $name", e)
+                out.delete()
+            } finally { source.delete() }
+        }
     }
 
     private fun verifyHistory(context: Context) {

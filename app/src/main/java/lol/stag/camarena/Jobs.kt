@@ -26,19 +26,19 @@ internal enum class Status { QUEUED, BIG, FAILED, SENT, UNKNOWN }
 internal data class Entry(val media: Media, val status: Status, val block: Long = 0, val creating: Boolean = false, val removed: Boolean = false, val marker: String = "", val verified: Boolean = false)
 internal data class Batch(val account: Long, val channel: Channel, val started: Long, val elapsed: Long = 0, val running: Boolean = false)
 internal data class Unconfirmed(val channel: Long, val marker: String)
-internal data class Removal(val batch: Long, val permanent: Boolean, val total: Int, val done: Int, val skipped: Int, val inflight: Boolean)
+internal data class Removal(val batch: Long, val permanent: Boolean, val total: Int, val done: Int, val skipped: Int, val inflight: Boolean, val request: String = "")
 internal data class Transfer(val id: Long = -1, val bytes: Long = 0, val speed: Double = 0.0, val waiting: Boolean = false, val finishing: Boolean = false, val checking: Boolean = false)
 
-internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqlite", null, 4) {
+internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqlite", null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE uploads (account INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(account,path))")
         db.execSQL("CREATE TABLE batch (account INTEGER NOT NULL, channel TEXT NOT NULL, started INTEGER NOT NULL, elapsed INTEGER NOT NULL, running INTEGER NOT NULL)")
-        db.execSQL("CREATE TABLE queue (id INTEGER PRIMARY KEY, uri TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, taken INTEGER NOT NULL, modified INTEGER NOT NULL, status TEXT NOT NULL, block INTEGER NOT NULL DEFAULT 0, creating INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, marker TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0, volume_version TEXT NOT NULL DEFAULT '')")
+        db.execSQL("CREATE TABLE queue (id INTEGER PRIMARY KEY, uri TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, taken INTEGER NOT NULL, modified INTEGER NOT NULL, status TEXT NOT NULL, block INTEGER NOT NULL DEFAULT 0, creating INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, marker TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0, volume_version TEXT NOT NULL DEFAULT '', generation_added INTEGER NOT NULL DEFAULT 0)")
         createRemoval(db)
     }
     private fun createRemoval(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE ambiguity (account INTEGER NOT NULL, path TEXT NOT NULL, channel INTEGER NOT NULL, marker TEXT NOT NULL, PRIMARY KEY(account,path))")
-        db.execSQL("CREATE TABLE removal (batch INTEGER NOT NULL, permanent INTEGER NOT NULL, total INTEGER NOT NULL, done INTEGER NOT NULL, skipped INTEGER NOT NULL)")
+        db.execSQL("CREATE TABLE removal (batch INTEGER NOT NULL, permanent INTEGER NOT NULL, total INTEGER NOT NULL, done INTEGER NOT NULL, skipped INTEGER NOT NULL, request TEXT NOT NULL DEFAULT '')")
         db.execSQL("CREATE TABLE remove_items (id INTEGER PRIMARY KEY, inflight INTEGER NOT NULL DEFAULT 0)")
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -52,34 +52,51 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
             db.execSQL("ALTER TABLE queue ADD COLUMN volume_version TEXT NOT NULL DEFAULT ''")
             db.execSQL("UPDATE queue SET verified=0 WHERE volume_version=''")
         }
+        if (oldVersion < 5) {
+            db.execSQL("ALTER TABLE queue ADD COLUMN generation_added INTEGER NOT NULL DEFAULT 0")
+            if (oldVersion >= 2) db.execSQL("ALTER TABLE removal ADD COLUMN request TEXT NOT NULL DEFAULT ''")
+        }
     }
     private fun SQLiteDatabase.count(sql: String, vararg args: String) = rawQuery(sql, args).use { c -> c.moveToFirst(); c.getInt(0) }
     fun removal(): Removal? = readableDatabase.rawQuery("SELECT * FROM removal", null).use { c ->
         if (!c.moveToFirst()) null else Removal(c.getLong(0), c.getInt(1) != 0, c.getInt(2), c.getInt(3), c.getInt(4),
-            readableDatabase.count("SELECT COUNT(*) FROM remove_items WHERE inflight=1") != 0)
+            readableDatabase.count("SELECT COUNT(*) FROM remove_items WHERE inflight=1") != 0, c.getString(5))
     }
     fun startRemoval(batch: Long, permanent: Boolean, ids: List<Long>) = tx { db ->
         check(db.count("SELECT COUNT(*) FROM batch WHERE started=? AND running=0", "$batch") == 1)
         check(db.count("SELECT COUNT(*) FROM removal") == 0)
-        db.execSQL("INSERT INTO removal VALUES (?,?,?,0,0)", arrayOf<Any>(batch, if (permanent) 1 else 0, ids.size))
+        db.execSQL("INSERT INTO removal (batch, permanent, total, done, skipped) VALUES (?,?,?,0,0)", arrayOf<Any>(batch, if (permanent) 1 else 0, ids.size))
         ids.forEach { db.execSQL("INSERT INTO remove_items (id) VALUES (?)", arrayOf(it)) }
     }
     fun removeChunk(inflight: Boolean): List<Entry> = readableDatabase.rawQuery(
         "SELECT q.* FROM queue q JOIN remove_items r ON q.id=r.id WHERE r.inflight=? ORDER BY q.id LIMIT 1000", arrayOf(if (inflight) "1" else "0")).use { c ->
         buildList { while (c.moveToNext()) add(c.entry()) }
     }
-    fun launchRemoval(batch: Long, valid: List<Long>, missing: List<Long>) = tx { db ->
+    fun launchRemoval(batch: Long, valid: List<Long>, missing: List<Long>, request: String = "") = tx { db ->
         check(db.count("SELECT COUNT(*) FROM removal WHERE batch=?", "$batch") == 1)
         valid.forEach { db.execSQL("UPDATE remove_items SET inflight=1 WHERE id=?", arrayOf(it)) }
         missing.forEach { db.execSQL("DELETE FROM remove_items WHERE id=?", arrayOf(it)) }
-        db.execSQL("UPDATE removal SET skipped=skipped+?", arrayOf(missing.size))
+        db.execSQL("UPDATE removal SET skipped=skipped+?, request=?", arrayOf<Any>(missing.size, request))
     }
-    fun concludeChunk(batch: Long, removed: List<Long>) = tx { db ->
-        check(db.count("SELECT COUNT(*) FROM removal WHERE batch=?", "$batch") == 1)
+    fun concludeChunk(batch: Long, removed: List<Long>, request: String = "") = tx { db ->
+        if (db.count("SELECT COUNT(*) FROM removal WHERE batch=? AND request=?", "$batch", request) != 1) return@tx
         val n = db.count("SELECT COUNT(*) FROM remove_items WHERE inflight=1")
         removed.forEach { db.execSQL("UPDATE queue SET removed=1 WHERE id=? AND id IN (SELECT id FROM remove_items WHERE inflight=1)", arrayOf(it)) }
-        db.execSQL("UPDATE removal SET done=done+?, skipped=skipped+?", arrayOf(removed.size, n - removed.size))
+        db.execSQL("UPDATE removal SET done=done+?, skipped=skipped+?, request=''", arrayOf(removed.size, n - removed.size))
         db.execSQL("DELETE FROM remove_items WHERE inflight=1")
+    }
+    fun recoverRemoval(batch: Long, request: String, completed: List<Long>, keepPending: Boolean) = tx { db ->
+        if (db.count("SELECT COUNT(*) FROM removal WHERE batch=? AND request=?", "$batch", request) != 1) return@tx
+        completed.forEach {
+            db.execSQL("UPDATE queue SET removed=1 WHERE id=? AND id IN (SELECT id FROM remove_items WHERE inflight=1)", arrayOf(it))
+            db.execSQL("DELETE FROM remove_items WHERE id=? AND inflight=1", arrayOf(it))
+        }
+        if (keepPending) {
+            db.execSQL("UPDATE remove_items SET inflight=0")
+            db.execSQL("UPDATE removal SET done=done+?, request=''", arrayOf(completed.size))
+        } else {
+            db.delete("remove_items", null, null); db.delete("removal", null, null)
+        }
     }
     fun finishRemoval(batch: Long) = tx { db ->
         if (db.count("SELECT COUNT(*) FROM removal WHERE batch=?", "$batch") != 0) {
@@ -112,8 +129,8 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         for (m in items) check(db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=?", "$account", m.path) == 0) { "Check the earlier upload for ${m.name}" }
         db.delete("batch", null, null); db.delete("queue", null, null)
         db.execSQL("INSERT INTO batch VALUES (?, ?, ?, 0, 1)", arrayOf<Any>(account, channel.json().toString(), System.currentTimeMillis()))
-        for (m in items.distinctBy { it.id }) db.execSQL("INSERT INTO queue (id, uri, folder, name, mime, bytes, taken, modified, status, generation, volume_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            arrayOf<Any>(m.id, m.uri, m.directory, m.name, m.mime, m.bytes, m.taken, m.modified, if (m.tooLarge) Status.BIG.name else Status.QUEUED.name, m.generation, m.volumeVersion))
+        for (m in items.distinctBy { it.id }) db.execSQL("INSERT INTO queue (id, uri, folder, name, mime, bytes, taken, modified, status, generation, volume_version, generation_added) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            arrayOf<Any>(m.id, m.uri, m.directory, m.name, m.mime, m.bytes, m.taken, m.modified, if (m.tooLarge) Status.BIG.name else Status.QUEUED.name, m.generation, m.volumeVersion, m.addedGeneration))
     }
     fun retry() = tx { db ->
         db.execSQL("UPDATE queue SET status='QUEUED' WHERE status IN ('FAILED','UNKNOWN') AND removed=0")
@@ -162,6 +179,19 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
             }
         }
     }
+    fun recordRecheck(batch: Batch, entry: Entry) = tx { db ->
+        if (db.count("SELECT COUNT(*) FROM batch WHERE started=? AND account=? AND running=0", "${batch.started}", "${batch.account}") != 1 ||
+            db.count("SELECT COUNT(*) FROM removal") != 0) return@tx
+        db.execSQL("UPDATE queue SET verified=1 WHERE id=? AND block=? AND status='SENT' AND removed=0",
+            arrayOf<Any>(entry.media.id, entry.block))
+    }
+    fun allowRetry(account: Long, path: String, marker: String) = tx { db ->
+        check(db.count("SELECT COUNT(*) FROM batch WHERE running=1") == 0)
+        if (db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=? AND marker=?", "$account", path, marker) == 1) {
+            db.execSQL("DELETE FROM ambiguity WHERE account=? AND path=? AND marker=?", arrayOf<Any>(account, path, marker))
+            db.execSQL("UPDATE queue SET creating=0, marker='', status='FAILED' WHERE marker=? AND status='UNKNOWN'", arrayOf(marker))
+        }
+    }
     fun finish(elapsed: Long) { writableDatabase.execSQL("UPDATE batch SET running=0, elapsed=elapsed+?", arrayOf(elapsed)) }
     fun batch(): Batch? = readableDatabase.rawQuery("SELECT * FROM batch", null).use { c ->
         if (!c.moveToFirst()) null else Batch(c.getLong(0), Channel.restore(JSONObject(c.getString(1))), c.getLong(2), c.getLong(3), c.getInt(4) != 0)
@@ -169,7 +199,7 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
     fun entries(): List<Entry> = readableDatabase.rawQuery("SELECT * FROM queue ORDER BY taken DESC, id DESC", null).use { c ->
         buildList { while (c.moveToNext()) add(c.entry()) }
     }
-    private fun Cursor.entry() = Entry(Media(getLong(0), getString(1), getString(2), getString(3), getString(4), getLong(5), getLong(6), getLong(7), getLong(14), getString(15)),
+    private fun Cursor.entry() = Entry(Media(getLong(0), getString(1), getString(2), getString(3), getString(4), getLong(5), getLong(6), getLong(7), getLong(14), getString(15), getLong(16)),
         Status.valueOf(getString(8)), getLong(9), getInt(10) != 0, getInt(11) != 0, getString(12), getInt(13) != 0)
 }
 
@@ -191,6 +221,21 @@ internal class CamApp : Application() {
             try { callbackResult.value = auth.finish(uri).name }
             catch (e: Exception) { if (e is CancellationException) throw e; callbackResult.value = "ERROR" }
             finally { signingIn.value = false }
+        }
+    }
+    suspend fun checkOriginals(batch: Batch) = withContext(Dispatchers.IO) {
+        check(arena.me().id == batch.account)
+        for (entry in db.entries().filter { it.status == Status.SENT && it.block > 0 && !it.verified && !it.removed }) {
+            val media = entry.media
+            try {
+                if (!matchesMedia(this@CamApp, media)) continue
+                val block = arena.block(entry.block) {}
+                if (block.id != entry.block || block.state != "available" || !arena.connected(block.id, batch.channel.id) {}) continue
+                val original = { checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(media.uri)))) }
+                if (arena.sameOriginal(block, media.bytes, original) && matchesMedia(this@CamApp, media)) db.recordRecheck(batch, entry)
+            } catch (e: Exception) {
+                if (e is CancellationException || (e is HttpError && e.status == 401)) throw e
+            }
         }
     }
     val uploadIssue = MutableStateFlow<Int?>(null)

@@ -1,6 +1,10 @@
 package lol.stag.camarena
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
 import android.content.ContentUris
 import android.net.Uri
 import android.provider.MediaStore
@@ -13,7 +17,7 @@ import java.util.Locale
 private const val MIB = 1_048_576L
 internal data class Media(
     val id: Long, val uri: String, val directory: String, val name: String,
-    val mime: String, val bytes: Long, val taken: Long, val modified: Long, val generation: Long = 0, val volumeVersion: String = ""
+    val mime: String, val bytes: Long, val taken: Long, val modified: Long, val generation: Long = 0, val volumeVersion: String = "", val addedGeneration: Long = 0
 ) {
     val path get() = directory.trimEnd('/') + "/" + name
     val isRaw get() = name.endsWith(".dng", true)
@@ -79,7 +83,7 @@ private val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
 internal fun scanMedia(context: Context): List<Media> {
     val resolver = context.contentResolver
     val version = MediaStore.getVersion(context, volume)
-    val cols = arrayOf("_id", "relative_path", "_display_name", "mime_type", "_size", "datetaken", "date_modified", "date_added", "media_type", "generation_modified")
+    val cols = arrayOf("_id", "relative_path", "_display_name", "mime_type", "_size", "datetaken", "date_modified", "date_added", "media_type", "generation_modified", "generation_added")
     val table = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
     val items = resolver.query(table, cols, "(media_type=1 OR media_type=3) AND is_pending=0 AND is_trashed=0", null, "datetaken DESC")?.use { cur ->
         buildList {
@@ -92,7 +96,7 @@ internal fun scanMedia(context: Context): List<Media> {
                 val mime = cur.getString(3) ?: if (image) "image/*" else "video/*"
                 val modified = cur.getLong(6)
                 val taken = cur.getLong(5).takeIf { it > 0 } ?: (modified.takeIf { it > 0 } ?: cur.getLong(7)) * 1000
-                add(Media(id, ContentUris.withAppendedId(typed, id).toString(), directory, name, mime, cur.getLong(4), taken, modified, cur.getLong(9), version))
+                add(Media(id, ContentUris.withAppendedId(typed, id).toString(), directory, name, mime, cur.getLong(4), taken, modified, cur.getLong(9), version, cur.getLong(10)))
             }
         }
     } ?: emptyList()
@@ -107,3 +111,23 @@ internal fun matchesMedia(context: Context, item: Media): Boolean = runCatching 
     } ?: false
     equal && item.volumeVersion == MediaStore.getVersion(context, volume)
 }.getOrDefault(false)
+
+internal enum class LocalRemovalState { PRESENT, GONE, TRASHED, UNCHECKED }
+
+internal fun removalState(context: Context, item: Media): LocalRemovalState = runCatching {
+    val permission = if (Build.VERSION.SDK_INT < 33) Manifest.permission.READ_EXTERNAL_STORAGE
+        else if (item.video) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_MEDIA_IMAGES
+    if (item.volumeVersion.isBlank() || item.volumeVersion != MediaStore.getVersion(context, volume)) return LocalRemovalState.UNCHECKED
+    val options = Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE) }
+    val state = context.contentResolver.query(Uri.parse(item.uri),
+        arrayOf("relative_path", "_display_name", "_size", "is_trashed", "generation_added"), options, null)?.use { c ->
+        when {
+            !c.moveToFirst() -> if (context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED)
+                LocalRemovalState.GONE else LocalRemovalState.UNCHECKED
+            item.addedGeneration <= 0 || c.getLong(4) != item.addedGeneration -> LocalRemovalState.UNCHECKED
+            c.getInt(3) != 0 -> LocalRemovalState.TRASHED
+            else -> LocalRemovalState.PRESENT
+        }
+    } ?: LocalRemovalState.UNCHECKED
+    if (item.volumeVersion == MediaStore.getVersion(context, volume)) state else LocalRemovalState.UNCHECKED
+}.getOrDefault(LocalRemovalState.UNCHECKED)

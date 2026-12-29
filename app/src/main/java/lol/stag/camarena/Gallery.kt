@@ -123,7 +123,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
 }
 
 @Composable internal fun Gallery(
-    library: List<Media>, ready: Boolean, permission: Boolean, ask: () -> Unit, album: String?, open: (String?) -> Unit,
+    columns: Int, library: List<Media>, ready: Boolean, permission: Boolean, ask: () -> Unit, album: String?, open: (String?) -> Unit,
     selection: Set<Long>, select: (Set<Long>) -> Unit, uploaded: Set<String>, showUploaded: Boolean, setShowUploaded: (Boolean) -> Unit,
     sheet: (String) -> Unit, hasJob: Boolean, job: () -> Unit, next: () -> Unit
 ) {
@@ -200,7 +200,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                 else -> {
                     LaunchedEffect(album) { grid.scrollToItem(0) }
                     val timeline = remember(stacks) { stacks.withIndex().groupBy { it.value.cover.date() } }
-                    LazyVerticalGrid(GridCells.Fixed(4), state = grid, contentPadding = PaddingValues(start = 3.dp, end = 3.dp, bottom = 102.dp),
+                    LazyVerticalGrid(GridCells.Fixed(columns), state = grid, contentPadding = PaddingValues(start = 3.dp, end = 3.dp, bottom = 102.dp),
                         horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp),
                         modifier = Modifier.pointerInput(stacks) {
                             fun hit(point: Offset) = grid.layoutInfo.visibleItemsInfo.firstOrNull { it.key is Int &&
@@ -239,12 +239,12 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                             }
                         }) {
                         timeline.forEach { (day, group) ->
-                            item("date-$day", span = { GridItemSpan(4) }) {
+                            item("date-$day", span = { GridItemSpan(columns) }) {
                                 val today = LocalDate.now()
                                 Text(if (day == today) "Today" else if (day == today.minusDays(1)) "Yesterday" else day.format(dateFormat),
                                     Modifier.padding(start = 12.dp, top = 12.dp, bottom = 6.dp), fontWeight = FontWeight.SemiBold)
                             }
-                            group.chunked(4).forEach { line ->
+                            group.chunked(columns).forEach { line ->
                                 items(line, key = { it.index }) { (_, stack) ->
                                     val chosen = stack.editions.filter { it.media.id in selection }
                                     val cover = stack.editions.first()
@@ -254,7 +254,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                                         onClick = { toggle(stack.editions.map { it.media.id }) })
                                 }
                                 val groupOpen = line.firstOrNull { it.value.key == expanded }?.value
-                                if (groupOpen != null) item("detail-${groupOpen.key}", span = { GridItemSpan(4) }) {
+                                if (groupOpen != null) item("detail-${groupOpen.key}", span = { GridItemSpan(columns) }) {
                                     Surface(Modifier.padding(4.dp), shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
                                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                             Row(verticalAlignment = Alignment.CenterVertically) {

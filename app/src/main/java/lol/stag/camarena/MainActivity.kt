@@ -14,6 +14,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +32,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.role
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -94,6 +98,7 @@ internal class MainActivity : ComponentActivity() {
         var location by remember { mutableStateOf(allowed(Manifest.permission.ACCESS_MEDIA_LOCATION)) }
         var theme by remember { mutableIntStateOf(app.settings.getInt("theme", 0)) }
         var oled by remember { mutableStateOf(app.settings.getBoolean("oled", false)) }
+        var columns by remember { mutableIntStateOf(app.settings.getInt("columns", 4).coerceIn(3, 5)) }
         var showUploaded by rememberSaveable { mutableStateOf(false) }
         var sheet by remember { mutableStateOf("") }
         var startTarget by remember { mutableStateOf<Channel?>(null) }
@@ -306,6 +311,12 @@ internal class MainActivity : ComponentActivity() {
         LaunchedEffect(fault) { fault?.let { snackbar.showSnackbar(it); fault = null } }
         val dark = when (theme) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
         val isOled = dark && oled
+        // Status and navigation icons follow the in-app choice, not the system setting.
+        LaunchedEffect(dark) {
+            val clear = android.graphics.Color.TRANSPARENT
+            val bars = if (dark) SystemBarStyle.dark(clear) else SystemBarStyle.light(clear, clear)
+            enableEdgeToEdge(bars, bars)
+        }
         val scheme = if (dark) darkColorScheme(primary = Color(0xffc9d0ff), onPrimary = Color(0xff1c2463),
             primaryContainer = Color(0xff343c7c), onPrimaryContainer = Color(0xffdfe1ff),
             background = if (isOled) Color.Black else Color(0xff141318), surface = if (isOled) Color.Black else Color(0xff141318),
@@ -347,7 +358,7 @@ internal class MainActivity : ComponentActivity() {
                             if (current?.running == true || removal != null) { pick = false; jobView = true; fault = "Finish the previous batch first" }
                             else { startTarget = it; sheet = if (location) "start" else "location" }
                         }
-                        else -> Gallery(library, libraryReady, permission, { mediaPermission.launch(permissions) }, album,
+                        else -> Gallery(columns, library, libraryReady, permission, { mediaPermission.launch(permissions) }, album,
                             { album = it }, selected, { selected = it }, uploaded, showUploaded, { visible ->
                                 if (!visible && library.any { it.path in uploaded && it.id in selected }) fault = "Deselect uploaded files before hiding them"
                                 else showUploaded = visible
@@ -358,7 +369,7 @@ internal class MainActivity : ComponentActivity() {
             }
             val target = startTarget
             when (sheet) {
-                "appearance" -> Appearance(theme, oled, dismiss = { sheet = "" }, setTheme = { theme = it; app.settings.edit().putInt("theme", it).apply() },
+                "appearance" -> Appearance(theme, oled, columns, setColumns = { columns = it; app.settings.edit().putInt("columns", it).apply() }, dismiss = { sheet = "" }, setTheme = { theme = it; app.settings.edit().putInt("theme", it).apply() },
                     setOled = { oled = it; app.settings.edit().putBoolean("oled", it).apply() })
                 "account" -> account?.let {
                     Account(it, { sheet = "" }, { open(Uri.parse("https://www.are.na/${Uri.encode(it.slug)}")) }, { sheet = "history" }) {
@@ -513,18 +524,31 @@ internal class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun Appearance(theme: Int, oled: Boolean, dismiss: () -> Unit, setTheme: (Int) -> Unit, setOled: (Boolean) -> Unit) {
+@Composable private fun Appearance(theme: Int, oled: Boolean, columns: Int, setColumns: (Int) -> Unit, dismiss: () -> Unit, setTheme: (Int) -> Unit, setOled: (Boolean) -> Unit) {
     ModalBottomSheet(onDismissRequest = dismiss) {
-        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 20.dp)) {
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("Auto", "Light", "Dark").forEachIndexed { i, name ->
-                    SegmentedButton(selected = theme == i, onClick = { setTheme(i) }, shape = SegmentedButtonDefaults.itemShape(i, 3)) { Text(name) }
-                }
-            }
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 20.dp)) {
+            Choice(listOf("Auto", "Light", "Dark"), theme, setTheme)
             Row(Modifier.fillMaxWidth().padding(top = 16.dp).toggleable(oled, role = Role.Switch, onValueChange = setOled),
                 verticalAlignment = Alignment.CenterVertically) {
                 Text("Black (OLED)", Modifier.weight(1f)); Switch(oled, onCheckedChange = null)
             }
+            Text("Gallery density", Modifier.padding(top = 16.dp, bottom = 6.dp), fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Choice(listOf("3 across", "4 across", "5 across"), columns - 3) { setColumns(it + 3) }
+        }
+    }
+}
+
+/** A Material 3 Expressive connected button group with one selection. */
+@Composable private fun Choice(names: List<String>, selected: Int, choose: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+        names.forEachIndexed { i, name ->
+            ToggleButton(checked = selected == i, onCheckedChange = { choose(i) },
+                modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
+                shapes = when (i) {
+                    0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                    names.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                    else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                }) { Text(name, maxLines = 1) }
         }
     }
 }

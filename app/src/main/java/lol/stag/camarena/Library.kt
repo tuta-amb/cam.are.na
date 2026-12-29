@@ -39,7 +39,11 @@ private val modes = listOf("ACTION_PAN" to "ACTION PAN", "LONG_EXPOSURE" to "LON
     "PORTRAIT" to "PORTRAIT", "PHOTOSPHERE" to "SPHERE", "PANO" to "PANO", "NIGHT" to "NIGHT",
     "SLOW_MOTION" to "SLOW MO", "SLOMO" to "SLOW MO", "CINEMATIC" to "CINEMATIC", "ADD_ME" to "ADD ME",
     "MOTION" to "MOTION", "MP" to "MOTION", "TIMELAPSE" to "TIME LAPSE", "TS" to "TIME LAPSE", "VB" to "BOOST")
-private fun hasSuffixWord(s: String, word: String): Boolean = Regex("(?:^|[^A-Z])$word(?:[^A-Z]|$)").containsMatchIn(s)
+private fun word(value: String) = Regex("(?:^|[^A-Z])$value(?:[^A-Z]|$)")
+private val knownModes = modes.map { (mode, label) -> word(mode) to label }
+private val covers = word("COVER")
+private val originals = word("ORIGINA[L]?")
+private val edits = word("EDIT(?:ED)?")
 
 internal fun stackMedia(media: List<Media>): List<Stack> = media.groupBy { item ->
     val prefix = pixels.matchEntire(item.title)?.groupValues?.get(1)?.uppercase(Locale.ROOT)
@@ -49,15 +53,15 @@ internal fun stackMedia(media: List<Media>): List<Stack> = media.groupBy { item 
     val editions = candidates.map { item ->
         val parsed = pixels.matchEntire(item.title)
         val suffix = parsed?.groupValues?.get(2).orEmpty().uppercase(Locale.ROOT)
-        val isCover = hasSuffixWord(suffix, "COVER")
+        val isCover = covers.containsMatchIn(suffix)
         val label = when {
             item.isRaw -> "RAW"
             isCover -> "COVER"
-            hasSuffixWord(suffix, "ORIGINA[L]?") -> "OG"
-            suffix.contains('~') || hasSuffixWord(suffix, "EDIT(?:ED)?") -> "EDIT"
+            originals.containsMatchIn(suffix) -> "OG"
+            suffix.contains('~') || edits.containsMatchIn(suffix) -> "EDIT"
             burst.containsMatchIn(suffix) -> burst.find(suffix)?.groupValues?.get(1)
             item.name.startsWith("MVIMG_", true) -> "MOTION"
-            else -> modes.firstOrNull { hasSuffixWord(suffix, it.first) }?.second ?: if (suffix.isNotBlank()) "??" else null
+            else -> knownModes.firstOrNull { it.first.containsMatchIn(suffix) }?.second ?: if (suffix.isNotBlank()) "??" else null
         }
         Edition(item, label, isCover)
     }.sortedWith(compareByDescending<Edition> { it.cover }.thenBy { it.media.isRaw }.thenBy { it.label == "EDIT" }.thenBy { it.media.name })

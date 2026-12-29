@@ -77,6 +77,7 @@ jobs:
           "$tools_dir/apksigner" verify --print-certs release/cam.are.na.apk | grep -Fq "certificate SHA-256 digest: $(tr -d ':\n' < ci/signing-certificate.sha256 | tr A-F a-f)"
           apk_version=$("$tools_dir/aapt" dump badging release/cam.are.na.apk | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
           test "v$apk_version" = "$TAG"
+          "$tools_dir/aapt" dump badging release/cam.are.na.apk | grep -Fq "package: name='lol.stag.camarena'"
           (cd release && sha256sum cam.are.na.apk > cam.are.na.apk.sha256)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.version.outputs.tag

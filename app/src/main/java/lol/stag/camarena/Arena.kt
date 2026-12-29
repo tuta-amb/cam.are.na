@@ -54,7 +54,7 @@ internal class Auth(context: Context) {
         }.doFinal(decoder.decode(parts[1])).decodeToString()
     }.getOrNull()
     fun clear() { preferences.edit().clear().apply() }
-    fun start(): Uri {
+    @Synchronized fun start(): Uri {
         val state = random()
         val verifier = random()
         val challenge = Base64.getUrlEncoder().withoutPadding().encodeToString(MessageDigest.getInstance("SHA-256").digest(verifier.encodeToByteArray()))

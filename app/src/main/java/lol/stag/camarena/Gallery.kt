@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,6 +30,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -293,6 +295,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
     var month by remember { mutableStateOf(YearMonth.from(items.maxOfOrNull { it.date() } ?: LocalDate.now())) }
     var start by remember { mutableStateOf<LocalDate?>(null) }
     var end by remember { mutableStateOf<LocalDate?>(null) }
+    var editor by remember { mutableStateOf<String?>(null) }
     val first = start
     val last = end ?: first
     val range = remember(first,last,items,selected) { if (first == null || last == null) emptySet() else items.filter { it.id !in selected && it.date() in first..last }.mapTo(HashSet()) { it.id } }
@@ -300,7 +303,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 14.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("From" to first, "To" to end).forEach { (label, day) ->
-                    Surface(Modifier.weight(1f), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                    Surface(onClick = { editor = label }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
                         Column(Modifier.padding(8.dp)) { Text(label, fontSize = 12.sp); Text(day?.format(dateFormat) ?: "Select date", fontWeight = FontWeight.SemiBold, maxLines = 1) }
                     }
                 }
@@ -340,5 +343,24 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
             }
             Button(onClick = { choose(range) }, enabled = range.isNotEmpty(), modifier = Modifier.fillMaxWidth().padding(top = 8.dp).height(52.dp)) { Text(if (first == null) "Add" else "Add ${range.size}") }
         }
+    }
+    editor?.let { label ->
+        var text by remember(label) { mutableStateOf((if (label == "From") start else end)?.toString().orEmpty()) }
+        val parsed = remember(text) { runCatching { LocalDate.parse(text.trim()) }.getOrNull()?.takeIf { it.year in 1900..2100 } }
+        AlertDialog(onDismissRequest = { editor = null }, title = { Text(label) },
+            text = { OutlinedTextField(text, { text = it.take(10) }, label = { Text("YYYY-MM-DD") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii)) },
+            dismissButton = { TextButton(onClick = { editor = null }) { Text("Cancel") } },
+            confirmButton = { TextButton(enabled = parsed != null, onClick = {
+                val chosen = parsed ?: return@TextButton
+                if (label == "From") { start = chosen; if (end?.isBefore(chosen) == true) end = null }
+                else {
+                    val from = start
+                    if (from != null && chosen.isBefore(from)) { start = chosen; end = from }
+                    else if (from == null) { start = chosen; end = null }
+                    else end = chosen
+                }
+                month = YearMonth.from(chosen); editor = null
+            }) { Text("Set date") } })
     }
 }

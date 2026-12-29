@@ -106,7 +106,7 @@ export async function decodedPreview(blob, ext) {
 
 async function viewOriginal(blob, name, ext) {
   const viewer = document.querySelector('#viewer');
-  const image = document.querySelector('#image');
+  let image = document.querySelector('#image');
   const original = document.querySelector('#original');
   const typed = blob.slice(0, blob.size, mimeByExt[ext] ?? 'application/octet-stream');
   const originalUrl = URL.createObjectURL(typed);
@@ -116,8 +116,13 @@ async function viewOriginal(blob, name, ext) {
   try { await image.decode(); }
   catch {
     // Use a local decoder for browsers without native support. The link still saves the untouched input.
-    image.src = URL.createObjectURL(await decodedPreview(typed, ext));
-    await image.decode();
+    // Firefox can preserve the failed native image request on the original element.
+    const fallback = new Image();
+    fallback.src = URL.createObjectURL(await decodedPreview(typed, ext));
+    await fallback.decode();
+    fallback.id = image.id;
+    image.replaceWith(fallback);
+    image = fallback;
   }
   image.alt = name;
   document.title = `${name} (${image.naturalWidth}×${image.naturalHeight})`;

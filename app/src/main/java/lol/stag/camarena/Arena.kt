@@ -188,7 +188,7 @@ internal class Arena(private val auth: Auth) {
         when (o.optString("tier")) { "supporter" -> { limit = 3000; minute = 120 }; "premium" -> { limit = 1500; minute = 60 }; else -> { limit = 300; minute = 30 } }
         val avatar = o.optJSONObject("avatar")
         Profile(o.getLong("id"), o.getString("name"), o.getString("slug"), o.stringOrNull("username"),
-            avatar?.stringOrNull("thumb") ?: avatar?.stringOrNull("src"))
+            if (avatar == null) o.stringOrNull("avatar") else avatar.stringOrNull("thumb") ?: avatar.stringOrNull("src"))
     }
     suspend fun channels(id: Long, emit: (List<Channel>) -> Unit) {
         var page = 1

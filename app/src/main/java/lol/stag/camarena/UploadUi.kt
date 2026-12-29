@@ -3,7 +3,6 @@ package lol.stag.camarena
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -28,7 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.util.Locale
 
-@Composable internal fun Picker(app: CamApp, profile: Profile, count: Int, back: () -> Unit, chosen: (Channel) -> Unit) {
+@Composable internal fun Picker(app: CamApp, profile: Profile, back: () -> Unit, chosen: (Channel) -> Unit) {
     var channels by remember { mutableStateOf<List<Channel>>(emptyList()) }
     var query by rememberSaveable { mutableStateOf("") }
     var loading by remember { mutableStateOf(true) }

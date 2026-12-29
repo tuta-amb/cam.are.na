@@ -31,4 +31,16 @@ class LibraryTest {
         assertEquals("??", stackMedia(listOf(media(root+"FUTURE_MODE.jpg"))).single().editions.single().label)
         assertEquals(listOf("COVER", "BOOST"), stackMedia(listOf(media(root+"VB-02.MAIN.mp4", 2), media(root+"VB-01.COVER.mp4"))).single().editions.map { it.label })
     }
+    @Test fun rangesOnlyAdd() {
+        val s = (1..5).map { Stack(listOf(Edition(media("$it.jpg", it.toLong()), null))) }
+        val selected = setOf(5L) + addRange(s, 2, 0) + addRange(s, 1, 3)
+        assertEquals((1L..5L).toSet(), selected)
+        assertTrue(addRange(emptyList(), 0, -1).isEmpty())
+    }
+    @Test fun channelIdOrRealUrl() {
+        assertEquals("1002", channelInput("1002"))
+        assertEquals("film-scans", channelInput("https://www.are.na/alex/film-scans"))
+        assertNull(channelInput("https://www.are.na.evil.test/alex/film-scans"))
+        assertNull(channelInput("https://www.are.na@evil.test/alex/film-scans"))
+    }
 }

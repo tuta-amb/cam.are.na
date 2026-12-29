@@ -85,6 +85,7 @@ internal class CamApp : Application() {
     val store = MutableStateFlow(0L)
     val transfer = MutableStateFlow(Transfer())
     val active = MutableStateFlow(false)
+    val uploadIssue = MutableStateFlow<Int?>(null)
     fun changed() { store.value += 1 }
     fun recent(user: Long): List<Channel> = runCatching {
         val json = JSONArray(settings.getString("recents_$user", "[]"))
@@ -111,6 +112,8 @@ internal class UploadService : Service() {
         app.active.value = true
         job = scope.launch {
             try { runBatch() }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { app.uploadIssue.value = (e as? HttpError)?.status ?: 0 }
             finally {
                 app.transfer.value = Transfer()
                 app.active.value = false
@@ -132,7 +135,7 @@ internal class UploadService : Service() {
     }
     private suspend fun runBatch() {
         val batch = app.db.batch()?.takeIf { it.running } ?: return
-        val me = runCatching { app.arena.me() }.getOrNull() ?: return
+        val me = app.arena.me()
         if (batch.account != me.id) return
         val start = SystemClock.elapsedRealtime()
         val entries = app.db.entries().filter { it.status != Status.BIG && !it.removed }
@@ -149,7 +152,7 @@ internal class UploadService : Service() {
                         .associate { (e,t) -> e.media.id to t }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
-                    if (e is HttpError && e.status == 401) return
+                    if (e is HttpError && e.status == 401) throw e
                 }
             }
             for (entry in group) {
@@ -199,7 +202,10 @@ internal class UploadService : Service() {
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     val refused = e is HttpError && e.status in listOf(400, 401, 403, 404, 422, 429)
-                    if (e is HttpError && e.status == 401) return
+                    if (e is HttpError && e.status == 401) {
+                        if (creating) app.db.received(m.id, 0L)
+                        throw e
+                    }
                     app.db.failed(m.id, uncertain = creating && !refused)
                 } finally { app.changed() }
             }

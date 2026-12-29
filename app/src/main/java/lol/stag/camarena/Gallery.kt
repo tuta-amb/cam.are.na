@@ -1,7 +1,6 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package lol.stag.camarena
 
-import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -38,7 +37,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
-import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -101,7 +99,9 @@ private const val ALL = "*"
 }
 
 internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buildSet {
-    for (i in minOf(from,to)..maxOf(from,to)) stacks.getOrNull(i)?.editions?.forEach { add(it.media.id) }
+    val start = minOf(from, to).coerceAtLeast(0)
+    val end = maxOf(from, to).coerceAtMost(stacks.lastIndex)
+    for (i in start..end) stacks[i].editions.forEach { add(it.media.id) }
 }
 
 @Composable internal fun Gallery(
@@ -110,8 +110,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
     sheet: (String) -> Unit, hasJob: Boolean, job: () -> Unit, next: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val shown by produceState(emptyList<Media>(), library, uploaded, showUploaded, selection.isEmpty()) {
-        // Show selected uploaded items until the selection is cleared, even when the toggle is off.
+    val shown by produceState(emptyList<Media>(), library, uploaded, showUploaded) {
         value = withContext(Dispatchers.Default) { library.filter { showUploaded || it.path !in uploaded } }
     }
     val albums by produceState(emptyList<Pair<String, List<Media>>>(), shown) {
@@ -146,7 +145,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                     Tool(R.drawable.ic_palette, "Appearance") { sheet("appearance") }
                     Tool(R.drawable.ic_account, "Account") { sheet("account") }
                 } else {
-                    if (album != null && selection.isNotEmpty()) Tool(R.drawable.ic_select_all, "Select all") { select(selection + addRange(stacks, 0, stacks.lastIndex)) }
+                    if (album != null && selection.isNotEmpty()) Tool(R.drawable.ic_select_all, "Select all") { anchor = null; select(selection + addRange(stacks, 0, stacks.lastIndex)) }
                     if (selection.isNotEmpty()) Tool(R.drawable.ic_deselect, "Deselect all") { anchor = null; select(emptySet()) }
                     if (album != null) Tool(R.drawable.ic_date, "Date range") { dates = true }
                 }
@@ -155,7 +154,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                     DropdownMenu(menu, onDismissRequest = { menu = false }) {
                         DropdownMenuItem(text = { Text("Show already uploaded") }, onClick = { setShowUploaded(!showUploaded) },
                             trailingIcon = { Switch(showUploaded, setShowUploaded) })
-                        if (BuildFullSelection.isAvailable(permission)) DropdownMenuItem(text = { Text("Photo access") }, onClick = { menu = false; ask() })
+                        if (android.os.Build.VERSION.SDK_INT >= 34) DropdownMenuItem(text = { Text("Photo access") }, onClick = { menu = false; ask() })
                     }
                 }
             }
@@ -208,7 +207,6 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                             }
                             group.chunked(4).forEach { line ->
                                 items(line, key = { it.index }) { (_, stack) ->
-                                    val m = stack.cover
                                     val chosen = stack.editions.filter { it.media.id in selection }
                                     val cover = stack.editions.first()
                                     Tile(cover, chosen.isNotEmpty(), chosen.any { it.media.tooLarge }, chosen.size in 1 until stack.editions.size,
@@ -252,8 +250,6 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
     }
     if (dates) DateRange(stacks.flatMap { it.editions }.map { it.media }, selection, { dates = false }) { add -> select(selection + add); dates = false; anchor = null }
 }
-
-private object BuildFullSelection { fun isAvailable(hasAccess: Boolean) = hasAccess && android.os.Build.VERSION.SDK_INT >= 34 }
 
 @Composable private fun AlbumTile(title: String, items: List<Media>, big: Boolean = false, open: () -> Unit) {
     Column(Modifier.clickable(role = Role.Button, onClick = open)) {

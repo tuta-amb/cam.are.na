@@ -53,7 +53,7 @@ internal class MainActivity : ComponentActivity() {
         add(Manifest.permission.READ_MEDIA_IMAGES); add(Manifest.permission.READ_MEDIA_VIDEO)
         if (Build.VERSION.SDK_INT >= 34) add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
     }.toTypedArray() else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-    private fun open(url: Uri) { runCatching { startActivity(Intent(Intent.ACTION_VIEW, url)) } }
+    private fun open(url: Uri): Boolean = runCatching { startActivity(Intent(Intent.ACTION_VIEW, url)); true }.getOrDefault(false)
 
     @Composable private fun Root(app: CamApp) {
         val scope = rememberCoroutineScope()
@@ -66,6 +66,7 @@ internal class MainActivity : ComponentActivity() {
         var profile by remember { mutableStateOf<Profile?>(null) }
         var signBusy by remember { mutableStateOf(false) }
         var fault by remember { mutableStateOf<String?>(null) }
+        val sessionIssue by app.uploadIssue.collectAsState()
         var profileAttempt by remember { mutableIntStateOf(0) }
         var album by rememberSaveable { mutableStateOf<String?>(null) }
         var pick by rememberSaveable { mutableStateOf(false) }
@@ -84,6 +85,7 @@ internal class MainActivity : ComponentActivity() {
         var showUploaded by rememberSaveable { mutableStateOf(false) }
         var sheet by remember { mutableStateOf("") }
         var startTarget by remember { mutableStateOf<Channel?>(null) }
+        var starting by remember { mutableStateOf(false) }
         var delete by remember { mutableStateOf<DeletePlan?>(null) }
         var remaining by remember { mutableStateOf<List<Media>>(emptyList()) }
         var deleteTotal by remember { mutableIntStateOf(0) }
@@ -155,6 +157,13 @@ internal class MainActivity : ComponentActivity() {
             try { library = withContext(Dispatchers.IO) { scanMedia(contentResolver) }; libraryReady = true }
             catch (e: Exception) { if (e is CancellationException) throw e; fault = "Couldn't open your library"; libraryReady = true }
         }
+        LaunchedEffect(sessionIssue) {
+            sessionIssue?.let {
+                if (it == 401) { app.auth.clear(); signedIn = false; fault = "Sign in again to resume" }
+                else fault = "Upload paused. Try again."
+                app.uploadIssue.value = null
+            }
+        }
         LaunchedEffect(profile?.id, updated) {
             val account = profile?.id ?: return@LaunchedEffect
             val snapshot = withContext(Dispatchers.IO) {
@@ -182,20 +191,22 @@ internal class MainActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize().padding(inset)) {
                     when {
                         account == null -> Welcome(signBusy, signedIn) {
-                            if (signedIn) profileAttempt++ else runCatching { open(app.auth.start()) }.onFailure { fault = "Couldn't open Are.na" }
+                            if (signedIn) profileAttempt++ else if (!runCatching { open(app.auth.start()) }.getOrDefault(false)) fault = "Couldn't open Are.na"
                         }
                         canSeeJob && current != null -> JobScreen(current, entries, transfer, active, deleting, deleteDone, deleteTotal, back,
                             open = { open(Uri.parse(current.channel.url)) }, retry = {
-                                if (!location) { sheet = "location" } else scope.launch {
+                                if (!location) { sheet = "location" } else if (!starting) scope.launch {
+                                    starting = true
                                     withContext(Dispatchers.IO) { if (!current.running) app.db.retry() }
                                     app.changed()
                                     runCatching { startForegroundService(Intent(this@MainActivity, UploadService::class.java)) }.onFailure { fault = "Couldn't start upload" }
+                                    starting = false
                                 }
                             }, trash = { forever ->
                                 delete = DeletePlan(forever, entries.filter { it.status == Status.SENT && !it.removed },
                                     entries.filter { it.status == Status.BIG && !it.removed }, entries.filter { it.status in setOf(Status.FAILED, Status.UNKNOWN) && !it.removed })
                             })
-                        pick -> Picker(app, account, selected.size, back) { startTarget = it; sheet = if (location) "start" else "location" }
+                        pick -> Picker(app, account, back) { startTarget = it; sheet = if (location) "start" else "location" }
                         else -> Gallery(library, libraryReady, permission, { mediaPermission.launch(permissions) }, album,
                             { album = it }, selected, { selected = it }, uploaded, showUploaded, { showUploaded = it },
                             { sheet = it }, current != null, { jobView = true }, { pick = true })
@@ -218,14 +229,16 @@ internal class MainActivity : ComponentActivity() {
                 "start" -> if (target != null && account != null) AlertDialog(onDismissRequest = { sheet = ""; startTarget = null },
                     title = { Text("Upload to ${target.title}?") }, text = { if (target.visibility != "private") Text("This channel is visible to anyone. Original files can include GPS.") else Text("${selected.size} selected") },
                     dismissButton = { TextButton(onClick = { sheet = ""; startTarget = null }) { Text("Cancel") } }, confirmButton = {
-                        TextButton(enabled = location, onClick = {
+                        TextButton(enabled = location && !starting, onClick = {
                             sheet = ""; startTarget = null
                             val items = library.filter { it.id in selected }
                             if (items.isNotEmpty()) scope.launch {
+                                starting = true
                                 withContext(Dispatchers.IO) { app.db.newBatch(account.id, target, items); app.recent(account.id, target) }
                                 pick = false; jobView = true; selected = emptySet(); app.changed()
                                 runCatching { startForegroundService(Intent(this@MainActivity, UploadService::class.java)) }.onFailure { fault = "Couldn't start upload" }
                                 if (Build.VERSION.SDK_INT >= 33 && !allowed(Manifest.permission.POST_NOTIFICATIONS)) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                starting = false
                             }
                         }) { Text("Upload") }
                     })

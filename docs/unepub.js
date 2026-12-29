@@ -130,8 +130,13 @@ async function viewOriginal(blob, name, ext) {
   window.addEventListener('resize', updateFit);
   updateFit();
   original.addEventListener('click', event => {
-    if (event.altKey) return; // Browser download shortcut. A normal click changes scaling only.
     event.preventDefault();
+    if (event.altKey) {
+      // Save the unchanged source (not a decoded PNG preview) and keep the original filename.
+      const save = document.createElement('a');
+      save.href = original.href; save.download = name; save.click();
+      return;
+    }
     if (!viewer.classList.contains('can-zoom')) return;
     const rect = image.getBoundingClientRect();
     const x = (event.clientX - rect.left) / rect.width;

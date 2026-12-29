@@ -24,7 +24,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
         // The exact R8 output that ships, signed with the debug key so CI can drive it.
         create("smoke") {
@@ -36,6 +36,8 @@ android {
         }
     }
     packaging {
+        // Compress the codec libraries in the universal sideload APK; Android extracts them on install.
+        jniLibs.useLegacyPackaging = true
         resources.excludes += setOf("META-INF/**", "kotlin/**", "DebugProbesKt.bin", "**/*.kotlin_builtins")
     }
     compileOptions {

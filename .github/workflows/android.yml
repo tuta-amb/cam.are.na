@@ -47,12 +47,15 @@ jobs:
         run: bash ci/android-sdk.sh
       - name: Package
         run: bash ./gradlew --no-daemon assembleSmoke
+      # The emulator is x86_64, so it drives that split.
+      - name: Pick the emulator APK
+        run: cp app/build/outputs/apk/smoke/app-x86_64-smoke.apk "$RUNNER_TEMP/app-smoke.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cam-smoke
-          path: app/build/outputs/apk/smoke/app-smoke.apk
+          path: ${{ runner.temp }}/app-smoke.apk
           if-no-files-found: error
-      - name: Sign and verify release APK
+      - name: Sign and verify release APKs
         if: steps.version.outputs.tag
         env:
           SIGNING_STORE: ${{ secrets.CAM_SIGNING_STORE }}
@@ -68,21 +71,35 @@ jobs:
           printf '%s' "$SIGNING_STORE" | base64 --decode > "$key"
           tools_dir="$ANDROID_SDK_ROOT/build-tools/37.0.0"
           mkdir -p release
-          "$tools_dir/zipalign" -P 16 -f -v 4 app/build/outputs/apk/smoke/app-smoke.apk "$RUNNER_TEMP/aligned.apk"
-          "$tools_dir/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias cam --ks-pass env:STORE_PASS --out release/cam.are.na.apk "$RUNNER_TEMP/aligned.apk"
-          "$tools_dir/apksigner" verify --verbose --print-certs release/cam.are.na.apk
-          # Refuse to publish with any other key: installed copies could not update.
-          "$tools_dir/apksigner" verify --print-certs release/cam.are.na.apk | grep -Fq "certificate SHA-256 digest: $(tr -d ':\n' < ci/signing-certificate.sha256 | tr A-F a-f)"
-          apk_version=$("$tools_dir/aapt" dump badging release/cam.are.na.apk | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")
-          test "v$apk_version" = "$TAG"
-          package_badging=$("$tools_dir/aapt" dump badging release/cam.are.na.apk)
-          grep -Fq "package: name='lol.stag.camarena'" <<< "$package_badging"
-          (cd release && sha256sum cam.are.na.apk > cam.are.na.apk.sha256)
+          # cam.are.na.apk stays the universal build; the others carry one architecture each.
+          for abi in universal arm64-v8a armeabi-v7a x86 x86_64; do
+            name=cam.are.na-$abi.apk
+            if [[ $abi == universal ]]; then name=cam.are.na.apk; fi
+            apk="release/$name"
+            "$tools_dir/zipalign" -P 16 -f -v 4 "app/build/outputs/apk/smoke/app-$abi-smoke.apk" "$RUNNER_TEMP/aligned.apk"
+            "$tools_dir/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias cam --ks-pass env:STORE_PASS --out "$apk" "$RUNNER_TEMP/aligned.apk"
+            "$tools_dir/apksigner" verify --verbose --print-certs "$apk"
+            # Refuse to publish with any other key: installed copies could not update.
+            "$tools_dir/apksigner" verify --print-certs "$apk" | grep -Fq "certificate SHA-256 digest: $(tr -d ':\n' < ci/signing-certificate.sha256 | tr A-F a-f)"
+            package_badging=$("$tools_dir/aapt" dump badging "$apk")
+            grep -Fq "package: name='lol.stag.camarena'" <<< "$package_badging"
+            apk_version=$(sed -n "s/.*versionName='\([^']*\)'.*/\1/p" <<< "$package_badging")
+            test "v$apk_version" = "$TAG"
+            abis=$(unzip -Z1 "$apk" 'lib/*' | cut -d/ -f2 | sort -u | paste -sd' ')
+            if [[ $abi == universal ]]; then
+              test "$abis" = 'arm64-v8a armeabi-v7a x86 x86_64'
+            else
+              test "$abis" = "$abi"
+            fi
+            (cd release && sha256sum "$name" > "$name.sha256")
+          done
+          rm -f release/*.idsig
+          ls -l release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: steps.version.outputs.tag
         with:
           name: cam-release
-          path: release/cam.are.na.apk*
+          path: release/cam.are.na*
           if-no-files-found: error
   checks:
     runs-on: ubuntu-24.04
@@ -136,10 +153,12 @@ jobs:
         run: bash ci/android-sdk.sh
       - name: Build the isolated preview APK
         run: bash ./gradlew --no-daemon assembleSmoke -PdemoScreens=true
+      - name: Pick the emulator APK
+        run: cp app/build/outputs/apk/smoke/app-x86_64-smoke.apk "$RUNNER_TEMP/app-smoke.apk"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: cam-preview
-          path: app/build/outputs/apk/smoke/app-smoke.apk
+          path: ${{ runner.temp }}/app-smoke.apk
           if-no-files-found: error
   emulator:
     needs: [build, preview]
@@ -229,7 +248,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build.outputs.tag }}
-        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes release/cam.are.na.apk release/cam.are.na.apk.sha256
+        run: gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes release/cam.are.na*
   screenshot-docs:
     if: needs.build.outputs.tag
     needs: [build, emulator, release]

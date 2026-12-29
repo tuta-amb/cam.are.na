@@ -17,6 +17,15 @@ android {
     }
     if (demoBuild) sourceSets.getByName("main").assets.srcDir(rootProject.file("ci/fixtures"))
     buildFeatures { compose = true; buildConfig = true }
+    // One APK per architecture, so a phone only downloads its own codec libraries, plus a universal fallback.
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+            isUniversalApk = true
+        }
+    }
     // Unit tests and lint use the shipped variant, so CI compiles the app once.
     testBuildType = "smoke"
     androidResources { localeFilters += "en" }
@@ -36,7 +45,7 @@ android {
         }
     }
     packaging {
-        // Compress the codec libraries in the universal sideload APK; Android extracts them on install.
+        // Compress the codec libraries in the sideload APKs; Android extracts them on install.
         jniLibs.useLegacyPackaging = true
         resources.excludes += setOf("META-INF/**", "kotlin/**", "DebugProbesKt.bin", "**/*.kotlin_builtins")
     }

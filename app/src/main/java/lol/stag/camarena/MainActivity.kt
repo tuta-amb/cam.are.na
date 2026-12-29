@@ -545,7 +545,7 @@ internal class MainActivity : ComponentActivity() {
             ToggleButton(checked = selected == i, onCheckedChange = { choose(i) },
                 modifier = Modifier.weight(1f).semantics { role = Role.RadioButton },
                 // The default container is the sheet's own tone, which hides the unselected buttons.
-                colors = ToggleButtonDefaults.toggleButtonColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                colors = ToggleButtonDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
                 shapes = when (i) {
                     0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
                     names.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()

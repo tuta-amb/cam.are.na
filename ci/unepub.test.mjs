@@ -76,3 +76,24 @@ test('canvas-free PNG preserves every decoded RGBA value', async () => {
   assert.equal(chunks.at(-1), 'IEND');
   assert.deepEqual(inflateSync(Buffer.concat(imageData)), Buffer.from([0, ...data.slice(0, 8), 0, ...data.slice(8)]));
 });
+
+test('direct image links accept only Are.na originals, without a range', async () => {
+  const { downloadParams } = await import('../docs/unepub.js');
+  const link = (url, extra = '', name = 'a.dng') => new URL(`https://x.test/unepub.html?url=${encodeURIComponent(url)}${extra}#${name}`);
+  const good = 'https://d2w9rnfcy7mm78.cloudfront.net/123/original_0af9.tif?17';
+  assert.deepEqual({ ...downloadParams(link(good)), url: undefined }, { url: undefined, direct: true, name: 'a.dng' });
+  assert.throws(() => downloadParams(link(good, '&range=1-2')));
+  assert.throws(() => downloadParams(link('https://d2w9rnfcy7mm78.cloudfront.net/123/large_0af9.tif')));
+  assert.throws(() => downloadParams(link('https://evil.cloudfront.net/123/original_0af9.tif')));
+});
+
+test('DNG is told apart from TIFF by its tag, not its name', async () => {
+  const { isDng } = await import('../docs/unepub.js');
+  const tiff = tag => {
+    const b = Buffer.alloc(26);
+    b.write('II'); b.writeUInt16LE(42, 2); b.writeUInt32LE(8, 4); b.writeUInt16LE(1, 8); b.writeUInt16LE(tag, 10);
+    return new Blob([b]);
+  };
+  assert.equal(await isDng(tiff(50706)), true);
+  assert.equal(await isDng(tiff(256)), false);
+});

@@ -125,12 +125,21 @@ async function viewOriginal(blob, name, ext) {
   image.alt = name;
   document.title = `${name} (${image.naturalWidth}×${image.naturalHeight})`;
   viewer.hidden = false;
+  // The notice takes its own row, so the fitted image gets the height that is left.
+  const notice = document.querySelector('#notice');
+  notice.hidden = false;
   function updateFit() {
-    const canZoom = image.naturalWidth > document.documentElement.clientWidth || image.naturalHeight > window.innerHeight;
+    const noticeHeight = notice.offsetHeight;
+    document.documentElement.style.setProperty('--notice-height', `${noticeHeight}px`);
+    const canZoom = image.naturalWidth > document.documentElement.clientWidth || image.naturalHeight > window.innerHeight - noticeHeight;
     viewer.classList.toggle('can-zoom', canZoom);
     if (!canZoom) viewer.classList.remove('actual');
   }
   window.addEventListener('resize', updateFit);
+  document.querySelector('#dismiss').addEventListener('click', () => {
+    notice.hidden = true; // Not stored: it returns on the next load.
+    updateFit();
+  });
   updateFit();
   original.addEventListener('click', event => {
     event.preventDefault();

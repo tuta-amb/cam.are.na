@@ -347,7 +347,7 @@ internal class MainActivity : ComponentActivity() {
                                 starting = true
                                 try {
                                     val items = withContext(Dispatchers.IO) { proposed.filter { matchesMedia(this@MainActivity, it) } }
-                                    val blocked = items.count { it.path in ambiguous }
+                                    val blocked = items.count { !it.tooLarge && it.path in ambiguous }
                                     when {
                                         items.size != requested.size -> {
                                             selected = items.map { it.id }.toSet()
@@ -355,14 +355,13 @@ internal class MainActivity : ComponentActivity() {
                                         }
                                         blocked > 0 -> {
                                             val found = withContext(Dispatchers.IO) {
-                                                items.filter { it.path in ambiguous }.take(3).count { media ->
+                                                items.filter { !it.tooLarge && it.path in ambiguous }.take(3).count { media ->
                                                     val record = app.db.unconfirmed(account.id, media.path) ?: return@count false
                                                     val block = app.arena.findUpload(record.channel, account.id, record.marker) {} ?: return@count false
                                                     if (block.state != "available" || !app.arena.connected(block.id, record.channel) {}) return@count false
                                                     val original = { checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(media.uri)))) }
-                                                    if (!app.arena.sameOriginal(block, media.bytes, original) || !matchesMedia(this@MainActivity, media)) return@count false
-                                                    app.db.recovered(account.id, media, record, block.id)
-                                                    true
+                                                    val verified = app.arena.sameOriginal(block, media.bytes, original) && matchesMedia(this@MainActivity, media)
+                                                    app.db.recovered(account.id, media, record, block.id, verified)
                                                 }
                                             }
                                             app.changed()

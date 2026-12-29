@@ -126,7 +126,7 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
     }
     fun newBatch(account: Long, channel: Channel, items: List<Media>) = tx { db ->
         check(db.count("SELECT COUNT(*) FROM batch WHERE running=1") == 0 && db.count("SELECT COUNT(*) FROM removal") == 0) { "Resume the previous batch first" }
-        for (m in items) check(db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=?", "$account", m.path) == 0) { "Check the earlier upload for ${m.name}" }
+        for (m in items.filterNot { it.tooLarge }) check(db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=?", "$account", m.path) == 0) { "Check the earlier upload for ${m.name}" }
         db.delete("batch", null, null); db.delete("queue", null, null)
         db.execSQL("INSERT INTO batch VALUES (?, ?, ?, 0, 1)", arrayOf<Any>(account, channel.json().toString(), System.currentTimeMillis()))
         for (m in items.distinctBy { it.id }) db.execSQL("INSERT INTO queue (id, uri, folder, name, mime, bytes, taken, modified, status, generation, volume_version, generation_added) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -163,21 +163,25 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         "SELECT channel, marker FROM ambiguity WHERE account=? AND path=?", arrayOf("$account", path)).use { c ->
         if (c.moveToFirst()) Unconfirmed(c.getLong(0), c.getString(1)) else null
     }
-    fun recovered(account: Long, media: Media, record: Unconfirmed, block: Long) = tx { db ->
-        if (db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=? AND marker=?", "$account", media.path, record.marker) == 1) {
-            db.execSQL("DELETE FROM ambiguity WHERE account=? AND path=?", arrayOf<Any>(account, media.path))
-            db.execSQL("INSERT OR IGNORE INTO uploads VALUES (?, ?)", arrayOf<Any>(account, media.path))
-            if (db.count("SELECT COUNT(*) FROM batch WHERE account=? AND running=0", "$account") == 1) {
-                db.rawQuery("SELECT * FROM queue WHERE marker=?", arrayOf(record.marker)).use { c ->
-                    if (c.moveToFirst()) {
-                        val entry = c.entry()
-                        if (batch()?.channel?.id == record.channel) db.execSQL(
-                            "UPDATE queue SET creating=0, status='SENT', block=?, verified=? WHERE marker=?",
-                            arrayOf<Any>(block, if (entry.media == media && !entry.removed) 1 else 0, record.marker))
-                    }
-                }
+    fun recovered(account: Long, media: Media, record: Unconfirmed, block: Long, verified: Boolean): Boolean {
+        var found = false
+        tx { db ->
+            if (db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=? AND marker=?", "$account", media.path, record.marker) != 1) return@tx
+            val current = batch()?.takeIf { it.account == account && !it.running && it.channel.id == record.channel }
+            val queued = if (current == null) null else db.rawQuery("SELECT * FROM queue WHERE marker=?", arrayOf(record.marker)).use { c ->
+                if (c.moveToFirst()) c.entry() else null
             }
+            val sameQueuedMedia = queued?.let { it.media == media && !it.removed } == true
+            // If the previous batch is gone, bytes are the only proof that this local file is the recovered one.
+            if (!sameQueuedMedia && !verified) return@tx
+            db.execSQL("DELETE FROM ambiguity WHERE account=? AND path=? AND marker=?", arrayOf<Any>(account, media.path, record.marker))
+            db.execSQL("INSERT OR IGNORE INTO uploads VALUES (?, ?)", arrayOf<Any>(account, media.path))
+            if (queued != null) db.execSQL(
+                "UPDATE queue SET creating=0, status='SENT', block=?, verified=? WHERE marker=?",
+                arrayOf<Any>(block, if (sameQueuedMedia && verified) 1 else 0, record.marker))
+            found = true
         }
+        return found
     }
     fun recordRecheck(batch: Batch, entry: Entry) = tx { db ->
         if (db.count("SELECT COUNT(*) FROM batch WHERE started=? AND account=? AND running=0", "${batch.started}", "${batch.account}") != 1 ||

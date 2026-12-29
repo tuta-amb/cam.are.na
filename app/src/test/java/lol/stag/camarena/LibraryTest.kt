@@ -63,4 +63,14 @@ class LibraryTest {
         assertFalse(isCallbackRoute("cam.are.na", "oauth", "/extra", false, false))
         assertFalse(isCallbackRoute("cam.are.na", "oauth", "", false, true))
     }
+
+    @Test fun uploadedHistoryRoundTripAndValidation() {
+        val paths = setOf("DCIM/Camera/été.jpg", "Pictures/Edited/one.jpg")
+        val bytes = HistoryBackup.write(paths)
+        assertEquals(paths, HistoryBackup.read(bytes.inputStream()))
+        assertFalse(String(bytes).contains("token"))
+        assertThrows(IllegalArgumentException::class.java) { HistoryBackup.write(setOf("../hidden/one.jpg")) }
+        assertThrows(IllegalArgumentException::class.java) { HistoryBackup.write(setOf("/storage/absolute.jpg")) }
+        assertThrows(IllegalArgumentException::class.java) { HistoryBackup.read("{}".byteInputStream()) }
+    }
 }

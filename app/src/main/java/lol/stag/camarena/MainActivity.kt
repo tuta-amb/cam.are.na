@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,6 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+
+private data class ImportedHistory(val owner: Long, val source: String, val paths: Set<String>)
 
 internal class MainActivity : ComponentActivity() {
     private val resume = MutableStateFlow(0)
@@ -91,6 +94,54 @@ internal class MainActivity : ComponentActivity() {
         var starting by remember { mutableStateOf(false) }
         var delete by remember { mutableStateOf<DeletePlan?>(null) }
         var removal by remember { mutableStateOf<Removal?>(null) }
+        var historyOwner by rememberSaveable { mutableStateOf<Long?>(null) }
+        var importUri by rememberSaveable { mutableStateOf<String?>(null) }
+        var exportUri by rememberSaveable { mutableStateOf<String?>(null) }
+        var historyBusy by remember { mutableStateOf(false) }
+        var importPreview by remember { mutableStateOf<ImportedHistory?>(null) }
+        val loadHistory = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { file ->
+            importUri = file?.toString()
+            if (file != null) sheet = "history"
+        }
+        val saveHistory = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { file ->
+            exportUri = file?.toString()
+            if (file != null) sheet = "history"
+        }
+        LaunchedEffect(importUri, profile?.id) {
+            val file = importUri?.let(Uri::parse) ?: return@LaunchedEffect
+            val me = profile?.id ?: return@LaunchedEffect
+            if (me != historyOwner || file.scheme != "content") { importUri = null; fault = "Couldn't open history"; return@LaunchedEffect }
+            historyBusy = true
+            try {
+                importPreview = withContext(Dispatchers.IO) {
+                    val paths = checkNotNull(contentResolver.openInputStream(file)).use(HistoryBackup::read)
+                    val name = runCatching { contentResolver.query(file, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    } }.getOrNull()?.filterNot(Char::isISOControl)?.take(160)?.takeIf(String::isNotBlank) ?: "History file"
+                    ImportedHistory(me, name, paths)
+                }
+                sheet = "history"
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                importUri = null; fault = "Couldn't open history"
+            } finally { historyBusy = false }
+        }
+        LaunchedEffect(exportUri, profile?.id) {
+            val file = exportUri?.let(Uri::parse) ?: return@LaunchedEffect
+            val me = profile?.id ?: return@LaunchedEffect
+            if (me != historyOwner || file.scheme != "content") { exportUri = null; fault = "Couldn't export history"; return@LaunchedEffect }
+            historyBusy = true
+            try {
+                withContext(Dispatchers.IO) {
+                    val bytes = HistoryBackup.write(app.db.paths(me))
+                    checkNotNull(contentResolver.openOutputStream(file, "wt")).use { it.write(bytes) }
+                }
+                exportUri = null; fault = "History exported"
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                exportUri = null; fault = "Couldn't export history"
+            } finally { historyBusy = false }
+        }
         val mediaPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             permission = permissions.any(::allowed); scan++
         }
@@ -243,9 +294,34 @@ internal class MainActivity : ComponentActivity() {
                 "appearance" -> Appearance(theme, oled, dismiss = { sheet = "" }, setTheme = { theme = it; app.settings.edit().putInt("theme", it).apply() },
                     setOled = { oled = it; app.settings.edit().putBoolean("oled", it).apply() })
                 "account" -> account?.let {
-                    Account(it, { sheet = "" }, { open(Uri.parse("https://www.are.na/${Uri.encode(it.slug)}")) }) {
-                        sheet = ""; app.auth.clear(); profile = null; signedIn = false; selected = emptySet(); jobView = false; batch = null; entries = emptyList()
+                    Account(it, { sheet = "" }, { open(Uri.parse("https://www.are.na/${Uri.encode(it.slug)}")) }, { sheet = "history" }) {
+                        sheet = ""; historyOwner = null; importUri = null; exportUri = null; importPreview = null; app.auth.clear(); profile = null; signedIn = false; selected = emptySet(); jobView = false; batch = null; entries = emptyList()
                     }
+                }
+                "history" -> account?.let { me ->
+                    val preview = importPreview?.takeIf { it.owner == me.id }
+                    val existing = remember(preview, uploaded) { preview?.paths?.count { it in uploaded } ?: 0 }
+                    HistorySheet(uploaded.size, preview, existing, historyBusy,
+                        dismiss = { if (!historyBusy) { sheet = ""; importUri = null; importPreview = null } },
+                        back = { if (!historyBusy) { if (preview != null) { importUri = null; importPreview = null } else sheet = "account" } },
+                        export = {
+                            historyOwner = me.id
+                            runCatching { saveHistory.launch("cam-are-na-history.json") }.onFailure { fault = "Couldn't open the file picker" }
+                        }, load = {
+                            historyOwner = me.id
+                            runCatching { loadHistory.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }.onFailure { fault = "Couldn't open the file picker" }
+                        }, merge = {
+                            if (preview != null && !historyBusy) {
+                                historyBusy = true
+                                app.background.launch {
+                                    try {
+                                        val added = withContext(Dispatchers.IO) { app.db.importPaths(me.id, preview.paths) }
+                                        fault = "Imported $added paths"; app.changed()
+                                    } catch (e: Exception) { if (e is CancellationException) throw e; fault = "Couldn't import history" }
+                                    finally { importPreview = null; importUri = null; historyBusy = false }
+                                }
+                            }
+                        })
                 }
                 "location" -> AlertDialog(onDismissRequest = { sheet = ""; startTarget = null }, title = { Text("Keep original files") },
                     text = { Text("Allow photo location access so uploads keep every byte, including GPS if present.") },
@@ -358,13 +434,51 @@ internal class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable private fun Account(profile: Profile, dismiss: () -> Unit, open: () -> Unit, logout: () -> Unit) {
+@Composable private fun Account(profile: Profile, dismiss: () -> Unit, open: () -> Unit, history: () -> Unit, logout: () -> Unit) {
     ModalBottomSheet(onDismissRequest = dismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Avatar(profile.avatar, Modifier.size(88.dp)); Spacer(Modifier.height(10.dp))
             Text(profile.username ?: profile.name, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             TextButton(onClick = open) { Text("are.na/${profile.slug}") }
+            HistoryRow("Uploaded history", R.drawable.ic_uploaded, true, history)
+            Spacer(Modifier.height(6.dp))
             FilledTonalButton(logout, Modifier.fillMaxWidth()) { Glyph(R.drawable.ic_logout); Spacer(Modifier.width(8.dp)); Text("Log out") }
+        }
+    }
+}
+
+@Composable private fun HistoryRow(title: String, icon: Int, enabled: Boolean, open: () -> Unit) {
+    Surface(onClick = open, enabled = enabled, shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Glyph(icon); Text(title, Modifier.weight(1f).padding(start = 12.dp), fontWeight = FontWeight.SemiBold); Glyph(R.drawable.ic_right)
+        }
+    }
+}
+
+@Composable private fun HistorySheet(saved: Int, preview: ImportedHistory?, existing: Int, busy: Boolean, dismiss: () -> Unit, back: () -> Unit,
+    export: () -> Unit, load: () -> Unit, merge: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = dismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (preview == null) {
+                Row(verticalAlignment = Alignment.CenterVertically) { Tool(R.drawable.ic_back, "Back", back); Text("Uploaded history", fontSize = 24.sp, fontWeight = FontWeight.Bold) }
+                Text("$saved saved paths", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                HistoryRow("Export history", R.drawable.ic_open, !busy, export)
+                HistoryRow("Import history", R.drawable.ic_upload, !busy, load)
+                Spacer(Modifier.height(4.dp))
+                Text("Includes file paths, not photos or videos.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                Text("Import uploaded history?", fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                Text(preview.source, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Surface(Modifier.fillMaxWidth().padding(vertical = 8.dp), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("${preview.paths.size - existing} new paths"); Text("$existing already saved")
+                    }
+                }
+                Button(merge, Modifier.fillMaxWidth().height(52.dp), enabled = !busy && preview.paths.size > existing) { Text("Import") }
+                TextButton(back, Modifier.fillMaxWidth(), enabled = !busy) { Text("Cancel") }
+            }
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
         }
     }
 }

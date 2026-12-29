@@ -90,6 +90,19 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         db.beginTransaction()
         try { op(db); db.setTransactionSuccessful() } finally { db.endTransaction() }
     }
+    fun importPaths(account: Long, paths: Set<String>): Int {
+        var added = 0
+        tx { db ->
+            val statement = db.compileStatement("INSERT OR IGNORE INTO uploads VALUES (?, ?)")
+            statement.use {
+                for (path in paths) {
+                    statement.bindLong(1, account); statement.bindString(2, path)
+                    if (statement.executeInsert() != -1L) added++
+                }
+            }
+        }
+        return added
+    }
     fun newBatch(account: Long, channel: Channel, items: List<Media>) = tx { db ->
         check(db.count("SELECT COUNT(*) FROM batch WHERE running=1") == 0 && db.count("SELECT COUNT(*) FROM removal") == 0) { "Resume the previous batch first" }
         for (m in items) check(db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=?", "$account", m.path) == 0) { "Check the earlier upload for ${m.name}" }

@@ -98,10 +98,8 @@ export async function decodedPreview(blob, ext) {
       await new Promise((resolve, reject) => first.display(pixels, data => data ? resolve() : reject(new Error('Image decode failed'))));
     } finally { for (const image of images) image.free(); }
   } else { throw new Error('No decoder'); }
-  const canvas = document.createElement('canvas');
-  canvas.width = pixels.width; canvas.height = pixels.height;
-  canvas.getContext('2d').putImageData(pixels, 0, 0);
-  return new Promise((resolve, reject) => canvas.toBlob(out => out ? resolve(out) : reject(new Error('Image could not be displayed'))));
+  const { encodePixels } = await import('./pixel-png.js');
+  return encodePixels(pixels);
 }
 
 async function viewOriginal(blob, name, ext) {

@@ -54,3 +54,25 @@ test('wrong or truncated partial response fails closed', async () => {
     await assert.rejects(extractOriginal(params, async () => response));
   }
 });
+
+test('canvas-free PNG preserves every decoded RGBA value', async () => {
+  const { encodePixels } = await import('../docs/pixel-png.js');
+  const { inflateSync } = await import('node:zlib');
+  const data = Uint8ClampedArray.of(5, 17, 245, 255, 52, 10, 254, 91, 67, 242, 62, 0, 22, 40, 24, 128);
+  const output = Buffer.from(await (await encodePixels({ width: 2, height: 2, data })).arrayBuffer());
+  assert.equal(output.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  let offset = 8;
+  const imageData = [];
+  const chunks = [];
+  while (offset < output.length) {
+    const length = output.readUInt32BE(offset);
+    const kind = output.toString('ascii', offset + 4, offset + 8);
+    const data = output.subarray(offset + 8, offset + 8 + length);
+    chunks.push(kind);
+    if (kind === 'IHDR') assert.deepEqual([...data], [0, 0, 0, 2, 0, 0, 0, 2, 8, 6, 0, 0, 0]);
+    if (kind === 'IDAT') imageData.push(data);
+    offset += length + 12;
+  }
+  assert.equal(chunks.at(-1), 'IEND');
+  assert.deepEqual(inflateSync(Buffer.concat(imageData)), Buffer.from([0, ...data.slice(0, 8), 0, ...data.slice(8)]));
+});

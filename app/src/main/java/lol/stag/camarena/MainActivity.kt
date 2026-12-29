@@ -218,7 +218,10 @@ internal class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(profile?.id, resumed, scan, permission) {
             if (profile == null || !permission) { library = emptyList(); libraryReady = false; return@LaunchedEffect }
-            try { library = withContext(Dispatchers.IO) { scanMedia(this@MainActivity) }; libraryReady = true }
+            try { library = withContext(Dispatchers.IO) {
+                if (BuildConfig.DEMO) Preview.seed(applicationContext)
+                scanMedia(this@MainActivity)
+            }; libraryReady = true }
             catch (e: Exception) { if (e is CancellationException) throw e; fault = "Couldn't open your library"; libraryReady = true }
         }
         LaunchedEffect(sessionIssue) {

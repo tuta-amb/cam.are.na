@@ -15,6 +15,7 @@ android {
         versionName = "1.0.0"
         buildConfigField("boolean", "DEMO", demoBuild.toString())
     }
+    if (demoBuild) sourceSets.getByName("main").assets.srcDir(rootProject.file("ci/fixtures"))
     buildFeatures { compose = true; buildConfig = true }
     // Unit tests and lint use the shipped variant, so CI compiles the app once.
     testBuildType = "smoke"

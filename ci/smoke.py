@@ -58,20 +58,6 @@ def launch(pkg):
     adb('shell','am','start','-W','-n',f'{pkg}/lol.stag.camarena.MainActivity')
 
 
-def install_media():
-    # Generated pictures only. Re-index the fixture after pushing through ADB.
-    for i,(folder, name) in enumerate([('DCIM/Camera','PXL_20261210_104819492.PORTRAIT-01.COVER.jpg'),
-        ('DCIM/Camera','PXL_20261210_104819492.PORTRAIT-02.ORIGINAL.jpg'), ('DCIM/Camera','PXL_20261210_104901914.MP.jpg'),
-        ('DCIM/Camera','PXL_20261210_104920010.jpg'), ('Pictures/Screenshots','Screenshot_20261210-110000.png'),
-        ('Pictures/WhatsApp Images','IMG-20261210-WA0001.jpg'), ('Download','holiday.jpg'), ('DCIM/Camera','PXL_20261209_170208114.jpg')]):
-        file = Path('ci/fixtures') / (str(i) + Path(name).suffix)
-        assert file.is_file(), file
-        target = f'/sdcard/{folder}/{name}'
-        adb('shell', f'mkdir -p "/sdcard/{folder}"')
-        adb('push', str(file), target)
-        adb('shell', f'am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///storage/emulated/0/{folder.replace(" ", "%20")}/{name}"')
-
-
 adb('shell','wm','dismiss-keyguard')
 adb('shell','settings','put','global','hide_error_dialogs','1')
 if len(sys.argv) == 1:
@@ -99,7 +85,6 @@ else:
     adb('install','-r',str(APK))
     for permission in ('READ_MEDIA_IMAGES','READ_MEDIA_VIDEO','ACCESS_MEDIA_LOCATION','POST_NOTIFICATIONS'):
         adb('shell','pm','grant',pkg,'android.permission.' + permission)
-    install_media()
     launch(pkg)
     node('Camera')
     tap('Appearance'); tap('Dark'); node('Black (OLED)')
@@ -116,6 +101,13 @@ else:
         tap(label)
     tap('Choose channel'); node('Field notes'); shot('06-channel')
     tap('Field notes'); tap('Upload'); node('Uploading'); shot('07-upload')
+    node('Checking original'); shot('07b-checking-original')
     node('Open channel'); shot('08-results')
     tap('Delete forever'); node('This can\'t be undone'); shot('09-delete-confirm')
     tap('Cancel')
+
+    tap('Back'); tap('Account'); tap('Uploaded history'); node('2 saved paths'); shot('10-uploaded-history')
+    adb('shell','input','keyevent','4')
+    tap('All'); tap('More'); tap('Show already uploaded'); adb('shell','input','keyevent','4')
+    tap(labels[0]); tap('PXL_20261208_170208114.jpg')
+    node('1 too large · Will be skipped'); node('1 already uploaded · Will upload again'); shot('11-selection-warnings')

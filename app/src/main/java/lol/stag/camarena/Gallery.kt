@@ -123,7 +123,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
 }
 
 @Composable internal fun Gallery(
-    columns: Int, library: List<Media>, ready: Boolean, permission: Boolean, ask: () -> Unit, album: String?, open: (String?) -> Unit,
+    columns: Int, library: List<Media>, ready: Boolean, permission: Boolean, limited: Boolean, ask: () -> Unit, album: String?, open: (String?) -> Unit,
     selection: Set<Long>, select: (Set<Long>) -> Unit, uploaded: Set<String>, showUploaded: Boolean, setShowUploaded: (Boolean) -> Unit,
     sheet: (String) -> Unit, hasJob: Boolean, job: () -> Unit, next: () -> Unit
 ) {
@@ -175,7 +175,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                         if (permission) {
                             DropdownMenuItem(text = { Text("Show already uploaded") }, onClick = { setShowUploaded(!showUploaded) },
                                 trailingIcon = { Switch(showUploaded, setShowUploaded) })
-                            if (android.os.Build.VERSION.SDK_INT >= 34) DropdownMenuItem(text = { Text("Photo access") }, onClick = { menu = false; ask() })
+                            if (limited) DropdownMenuItem(text = { Text("Photo access") }, onClick = { menu = false; ask() })
                         }
                         if (home) {
                             DropdownMenuItem(text = { Text("Appearance") }, onClick = { menu = false; sheet("appearance") })

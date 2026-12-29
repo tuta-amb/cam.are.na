@@ -11,8 +11,8 @@ android {
         applicationId = "lol.stag.camarena"
         minSdk = 30
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
         buildConfigField("boolean", "DEMO", demoBuild.toString())
     }
     if (demoBuild) sourceSets.getByName("main").assets.srcDir(rootProject.file("ci/fixtures"))

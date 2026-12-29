@@ -48,6 +48,10 @@ def tap(*labels):
     adb('shell', 'input', 'tap', *map(str, point(node(*labels))))
 
 
+def menu_has(label):
+    return any(n.get('text') == label for n in nodes())
+
+
 def shot(name):
     image = adb('exec-out', 'screencap', '-p')
     assert image.startswith(b'\x89PNG\r\n\x1a\n')
@@ -99,7 +103,9 @@ else:
     labels = ['PXL_20261210_104901914.MP.jpg','PXL_20261210_104920010.jpg']
     node('Camera')
     if sys.argv[1] == 'preview':
-        tap('More'); node('Appearance'); shot('02b-menu'); tap('Appearance'); tap('Dark'); tap('Black (OLED)')
+        tap('More'); node('Appearance'); shot('02b-menu')
+        assert not menu_has('Photo access'), 'full access must not offer Photo access'
+        tap('Appearance'); tap('Dark'); tap('Black (OLED)')
         node('Gallery density'); shot('02c-appearance')
         tap('5 across'); adb('shell','input','keyevent','4'); tap('All'); node('Date range'); shot('03b-five-across')
         tap('Back'); tap('More'); tap('Appearance'); tap('3 across'); adb('shell','input','keyevent','4'); tap('All'); node('Date range'); shot('03c-three-across')
@@ -120,6 +126,18 @@ else:
         tap('Cancel')
 
     else:
+        # "Selected photos only": Photo access is offered, opens the system prompt, then goes away.
+        adb('shell','pm','grant',pkg,'android.permission.READ_MEDIA_VISUAL_USER_SELECTED')
+        for permission in ('READ_MEDIA_IMAGES','READ_MEDIA_VIDEO'):
+            adb('shell','pm','revoke',pkg,'android.permission.' + permission)
+        adb('shell','am','force-stop',pkg)
+        launch(pkg)
+        node('Collections'); tap('More'); node('Photo access'); shot('00a-limited-menu')
+        tap('Photo access'); node('Allow all'); shot('00b-system-prompt')
+        tap('Allow all'); node('Collections'); tap('More'); node('Appearance'); shot('00c-full-menu')
+        assert not menu_has('Photo access'), 'Photo access must go away once access is full'
+        adb('shell','input','keyevent','4')
+        adb('shell','pm','grant',pkg,'android.permission.ACCESS_MEDIA_LOCATION')
         # This half needs two uploaded files and the same theme as the first half.
         tap('More'); tap('Appearance'); tap('Dark'); tap('Black (OLED)')
         adb('shell','input','keyevent','4')

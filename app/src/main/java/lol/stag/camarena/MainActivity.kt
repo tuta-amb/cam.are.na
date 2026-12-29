@@ -66,6 +66,9 @@ internal class MainActivity : ComponentActivity() {
         add(Manifest.permission.READ_MEDIA_IMAGES); add(Manifest.permission.READ_MEDIA_VIDEO)
         if (Build.VERSION.SDK_INT >= 34) add(Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
     }.toTypedArray() else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    // Android 14+ "selected photos": the only state where asking again does anything.
+    private fun limitedAccess() = Build.VERSION.SDK_INT >= 34 &&
+        !(allowed(Manifest.permission.READ_MEDIA_IMAGES) && allowed(Manifest.permission.READ_MEDIA_VIDEO))
     private fun open(url: Uri): Boolean = runCatching { startActivity(Intent(Intent.ACTION_VIEW, url)); true }.getOrDefault(false)
 
     @Composable private fun Root(app: CamApp) {
@@ -95,6 +98,7 @@ internal class MainActivity : ComponentActivity() {
         var entries by remember { mutableStateOf<List<Entry>>(emptyList()) }
         var batch by remember { mutableStateOf<Batch?>(null) }
         var permission by remember { mutableStateOf(permissions.any(::allowed)) }
+        var limited by remember { mutableStateOf(limitedAccess()) }
         var location by remember { mutableStateOf(allowed(Manifest.permission.ACCESS_MEDIA_LOCATION)) }
         var theme by remember { mutableIntStateOf(app.settings.getInt("theme", 0)) }
         var oled by remember { mutableStateOf(app.settings.getBoolean("oled", false)) }
@@ -163,7 +167,7 @@ internal class MainActivity : ComponentActivity() {
             } finally { historyBusy = false }
         }
         val mediaPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-            permission = permissions.any(::allowed); scan++
+            permission = permissions.any(::allowed); limited = limitedAccess(); scan++
         }
         val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { location = it }
         val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -260,6 +264,7 @@ internal class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(resumed) {
             permission = permissions.any(::allowed)
+            limited = limitedAccess()
             location = allowed(Manifest.permission.ACCESS_MEDIA_LOCATION)
         }
         LaunchedEffect(profile?.id, resumed, scan, permission) {
@@ -358,7 +363,7 @@ internal class MainActivity : ComponentActivity() {
                             if (current?.running == true || removal != null) { pick = false; jobView = true; fault = "Finish the previous batch first" }
                             else { startTarget = it; sheet = if (location) "start" else "location" }
                         }
-                        else -> Gallery(columns, library, libraryReady, permission, { mediaPermission.launch(permissions) }, album,
+                        else -> Gallery(columns, library, libraryReady, permission, limited, { mediaPermission.launch(permissions) }, album,
                             { album = it }, selected, { selected = it }, uploaded, showUploaded, { visible ->
                                 if (!visible && library.any { it.path in uploaded && it.id in selected }) fault = "Deselect uploaded files before hiding them"
                                 else showUploaded = visible

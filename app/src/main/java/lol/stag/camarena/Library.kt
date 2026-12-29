@@ -22,6 +22,9 @@ internal data class Media(
     val path get() = directory.trimEnd('/') + "/" + name
     val isRaw get() = name.endsWith(".dng", true)
     val video get() = mime.startsWith("video/")
+    /** Formats Are.na's upload service was tested to refuse. The gallery shows them but cannot select them. */
+    val refused get() = !video && !isRaw && (mime.lowercase(Locale.ROOT) in REFUSED_TYPES ||
+        (mime == "image/*" || mime == "application/octet-stream") && name.substringAfterLast('.', "").lowercase(Locale.ROOT) in REFUSED_EXTENSIONS)
     val tooLarge get() = bytes > (if (video) 250L else 25L) * MIB
     val uploadName get() = if (isRaw) name.dropLast(4) + ".tiff" else name
     val uploadMime get() = if (isRaw) "image/tiff" else mime
@@ -30,6 +33,10 @@ internal data class Media(
     fun description(zone: ZoneId = ZoneId.systemDefault()): String = stamp.withZone(zone).format(Instant.ofEpochMilli(taken))
     companion object { private val stamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.ROOT) }
 }
+
+private val REFUSED_TYPES = setOf("image/jp2", "image/x-tga", "image/x-targa", "image/tga",
+    "image/x-portable-pixmap", "image/qoi", "image/x-qoi")
+private val REFUSED_EXTENSIONS = setOf("jp2", "tga", "ppm", "qoi")
 
 internal data class Edition(val media: Media, val label: String?, val cover: Boolean = false)
 internal data class Stack(val editions: List<Edition>) {

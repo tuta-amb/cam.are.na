@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package lol.stag.camarena
 
+import androidx.compose.foundation.background
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -147,6 +148,9 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
     val stacks by produceState(emptyList<Stack>(), shown, album) {
         value = withContext(Dispatchers.Default) { if (album == null) emptyList() else stackMedia(if (album == ALL) shown else shown.filter { it.directory == album }) }
     }
+    // Every way of selecting goes through pick, so refused formats can never be chosen.
+    val refused = remember(library) { library.filter { it.refused }.mapTo(HashSet()) { it.id } }
+    val pick: (Set<Long>) -> Unit = { select(it - refused) }
     var menu by remember { mutableStateOf(false) }
     var dates by remember { mutableStateOf(false) }
     var expanded by remember(album) { mutableStateOf<Long?>(null) }
@@ -155,11 +159,13 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
     val big = if (selection.isEmpty()) 0 else remember(library, selection) { library.count { it.id in selection && it.tooLarge } }
     val again = if (selection.isEmpty() || !showUploaded) 0 else remember(library, selection, uploaded) { library.count { it.id in selection && !it.tooLarge && it.path in uploaded } }
     fun toggle(ids: List<Long>) {
+        val usable = ids.filterNot { it in refused }
+        if (usable.isEmpty()) return
         anchor = null
-        select(if (ids.all { it in selection }) selection - ids.toSet() else selection + ids)
+        pick(if (usable.all { it in selection }) selection - usable.toSet() else selection + usable)
     }
     val latestSelection by rememberUpdatedState(selection)
-    val latestSelect by rememberUpdatedState(select)
+    val latestSelect by rememberUpdatedState(pick)
     val latestAnchor by rememberUpdatedState(anchor)
     val title = when (album) { null -> "Collections"; ALL -> "All"; else -> album.trimEnd('/').substringAfterLast('/') }
     Box(Modifier.fillMaxSize()) {
@@ -175,8 +181,8 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                     Tool(R.drawable.ic_more, "More") { menu = true }
                     DropdownMenu(menu, onDismissRequest = { menu = false }) {
                         if (selection.isNotEmpty()) {
-                            if (album != null) DropdownMenuItem(text = { Text("Select all") }, onClick = { menu = false; anchor = null; select(selection + addRange(stacks, 0, stacks.lastIndex)) })
-                            DropdownMenuItem(text = { Text("Deselect all") }, onClick = { menu = false; anchor = null; select(emptySet()) })
+                            if (album != null) DropdownMenuItem(text = { Text("Select all") }, onClick = { menu = false; anchor = null; pick(selection + addRange(stacks, 0, stacks.lastIndex)) })
+                            DropdownMenuItem(text = { Text("Deselect all") }, onClick = { menu = false; anchor = null; pick(emptySet()) })
                         }
                         if (permission) {
                             DropdownMenuItem(text = { Text("Show already uploaded") }, onClick = { setShowUploaded(!showUploaded) },
@@ -254,8 +260,9 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                                 items(line, key = { it.index }) { (_, stack) ->
                                     val chosen = stack.editions.filter { it.media.id in selection }
                                     val cover = stack.editions.first()
-                                    Tile(cover, chosen.isNotEmpty(), chosen.any { it.media.tooLarge }, chosen.size in 1 until stack.editions.size,
+                                    Tile(cover, chosen.isNotEmpty(), chosen.any { it.media.tooLarge }, chosen.isNotEmpty() && chosen.size < stack.editions.count { !it.media.refused },
                                         stack.editions.all { it.media.path in uploaded }, chosen.any { !it.media.tooLarge && it.media.path in uploaded }, if (stack.editions.size > 1) stack.editions.size else 0,
+                                        refused = stack.editions.all { it.media.refused },
                                         onExpand = { expanded = if (expanded == stack.key) null else stack.key },
                                         onClick = { toggle(stack.editions.map { it.media.id }) })
                                 }
@@ -292,7 +299,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
         }
         if (selection.isNotEmpty()) Button(next, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 18.dp).height(54.dp)) { Text("Choose channel") }
     }
-    if (dates) DateRange(stacks.flatMap { it.editions }.map { it.media }, selection, { dates = false }) { add -> select(selection + add); dates = false; anchor = null }
+    if (dates) DateRange(stacks.flatMap { it.editions }.map { it.media }.filterNot { it.refused }, selection, { dates = false }) { add -> pick(selection + add); dates = false; anchor = null }
 }
 
 @Composable private fun AlbumTile(title: String, items: List<Media>, big: Boolean = false, open: () -> Unit) {
@@ -306,13 +313,13 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
 }
 
 @Composable private fun Tile(edition: Edition, checked: Boolean, warning: Boolean, partial: Boolean, dim: Boolean, again: Boolean,
-    editions: Int, onExpand: () -> Unit = {}, onClick: () -> Unit) {
+    editions: Int, refused: Boolean = edition.media.refused, onExpand: () -> Unit = {}, onClick: () -> Unit) {
     val shape = RoundedCornerShape(if (checked) 15.dp else 6.dp)
     val oversized = oversizeAccent()
     val reupload = reuploadAccent()
     val accent = if (warning) oversized else if (again) reupload else MaterialTheme.colorScheme.primary
     val chosenInk = if (warning || again) { if (MaterialTheme.colorScheme.background.red < .5f) Color(0xff241717) else Color.White } else MaterialTheme.colorScheme.onPrimary
-    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).clickable(role = Role.Checkbox, onClick = onClick)
+    Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).clickable(enabled = !refused, role = Role.Checkbox, onClick = onClick)
         .semantics { selected = checked }.then(if (checked) Modifier.border(3.dp, accent, shape) else Modifier)) {
         Thumb(edition.media, Modifier.matchParentSize().padding(if (checked) 3.dp else 0.dp).clip(shape), dim, edition.media.name)
         if (checked) Surface(Modifier.align(Alignment.TopStart).padding(5.dp).size(22.dp), color = accent, contentColor = chosenInk, shape = CircleShape) {
@@ -320,6 +327,9 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                 if (partial) Text("−", fontWeight = FontWeight.Bold)
                 else Glyph(R.drawable.ic_check, null, Modifier.size(16.dp))
             }
+        }
+        if (refused) Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .55f)), contentAlignment = Alignment.Center) {
+            Text("Can't upload", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 2)
         }
         val label = edition.label ?: if (edition.media.video) "VIDEO" else null
         if (label != null) Surface(Modifier.align(Alignment.BottomStart).padding(5.dp), color = Color.Black.copy(alpha = .72f), contentColor = Color.White, shape = RoundedCornerShape(8.dp)) {

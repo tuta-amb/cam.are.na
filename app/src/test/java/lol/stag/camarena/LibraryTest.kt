@@ -8,6 +8,15 @@ class LibraryTest {
     private fun media(name: String, id: Long = 1, size: Long = 1, folder: String = "DCIM/Camera/") =
         Media(id, "content://fake/$id", folder, name, if (name.endsWith("mp4")) "video/mp4" else "image/jpeg", size, 0, 1)
 
+    @Test fun onlyFormatsAreNaRefusesAreUnselectable() {
+        fun of(name: String, mime: String) = Media(1, "content://fake/1", "DCIM/", name, mime, 1, 0, 1)
+        for ((name, mime) in listOf("a.jp2" to "image/jp2", "a.tga" to "image/x-tga", "a.ppm" to "image/x-portable-pixmap", "a.qoi" to "application/octet-stream", "a.TGA" to "image/*"))
+            assertTrue(name, of(name, mime).refused)
+        for ((name, mime) in listOf("a.jpg" to "image/jpeg", "a.bmp" to "image/bmp", "a.tif" to "image/tiff", "a.dng" to "image/x-adobe-dng",
+            "a.heic" to "image/heic", "a.ico" to "image/x-icon", "a.mp4" to "video/mp4", "a.cr2" to "image/x-canon-cr2", "no-extension" to "image/*"))
+            assertFalse(name, of(name, mime).refused)
+    }
+
     @Test fun caps() {
         assertFalse(media("a.jpg", size = 25L shl 20).tooLarge)
         assertTrue(media("a.jpg", size = (25L shl 20)+1).tooLarge)

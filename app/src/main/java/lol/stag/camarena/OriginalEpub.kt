@@ -1,5 +1,8 @@
 package lol.stag.camarena
 
+import java.io.EOFException
+import java.io.DataInputStream
+import java.io.BufferedInputStream
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
@@ -48,6 +51,52 @@ internal fun originalDownloadLink(url: String, kind: WrappedImage, name: String,
         ?: kind.extension
     // Keep the filename in the fragment, so the Pages server receives only the required URL and range.
     return "[Download original .$ext image](https://tuta-amb.github.io/cam.are.na/unepub.html?url=${encode(url)}&range=$start-${start + size - 1}#${encode(name)})"
+}
+
+/** BMP, TIFF and DNG are uploaded as they are. Are.na keeps the bytes but its own preview cannot show them. */
+internal enum class DirectImage(val verb: String) { BMP("Preview"), TIFF("Preview"), DNG("Download") }
+
+internal val Media.direct get() = when {
+    video -> null
+    isRaw -> DirectImage.DNG
+    name.endsWith(".tif", true) || name.endsWith(".tiff", true) || mime == "image/tiff" -> DirectImage.TIFF
+    name.endsWith(".bmp", true) || mime == "image/bmp" || mime == "image/x-ms-bmp" -> DirectImage.BMP
+    else -> null
+}
+
+/** A .tif can be a DNG: only the DNGVersion tag (50706) in the first directory decides. */
+internal fun hasDngTag(input: InputStream): Boolean {
+    val data = DataInputStream(BufferedInputStream(input))
+    fun skip(count: Long) { var left = count; while (left > 0) { val step = data.skip(left); if (step <= 0) { data.readByte(); left-- } else left -= step } }
+    return try {
+        val order = data.readUnsignedShort()
+        if (order != 0x4949 && order != 0x4d4d) return false
+        val little = order == 0x4949
+        fun short() = data.readUnsignedShort().let { if (little) (it ushr 8) or ((it and 0xff) shl 8) else it }
+        if (short() != 42) return false
+        val at = data.readInt().let { if (little) Integer.reverseBytes(it) else it }.toLong() and 0xffffffffL
+        if (at < 8) return false
+        skip(at - 8)
+        repeat(short()) {
+            if (short() == 50706) return true
+            skip(10)
+        }
+        false
+    } catch (e: EOFException) { false }
+}
+
+internal fun directImageNote(url: String, kind: DirectImage, name: String): String {
+    val uri = URI(url)
+    require(uri.scheme == "https" && uri.rawAuthority == "d2w9rnfcy7mm78.cloudfront.net" && uri.rawFragment == null &&
+        Regex("/\\d+/original_[0-9a-f]+\\.(bmp|tiff?)", RegexOption.IGNORE_CASE).matches(uri.rawPath))
+    fun encode(text: String) = URLEncoder.encode(text, "UTF-8").replace("+", "%20")
+    val ext = when (kind) {
+        DirectImage.DNG -> "dng"
+        DirectImage.BMP -> "bmp"
+        DirectImage.TIFF -> if (name.endsWith(".tiff", true)) "tiff" else "tif"
+    }
+    val link = "[${kind.verb} original .$ext image](https://tuta-amb.github.io/cam.are.na/unepub.html?url=${encode(url)}#${encode(name)})"
+    return if (kind == DirectImage.DNG) "$link\n\n(originally .DNG, encapsulated as .TIFF for Are.na)" else link
 }
 
 internal const val EPUB_OVERHEAD_LIMIT = 16_384L

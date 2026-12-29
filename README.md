@@ -17,6 +17,8 @@ Emulator captures with generated photos, refreshed on each release.
 
 Images over 25 MiB or videos over 250 MiB are not uploaded. A DNG is uploaded using a `.tiff` filename, without changing the bytes. Uploads request original media, including any GPS stored in the file. If Are.na cannot serve the original bytes, the device file is kept. Check the channel and try a batch of disposable copies before using this for an archive.
 
+BMP, TIFF and DNG are uploaded as they are. Their block description gets a link to the viewer, which decodes TIFF and DNG in the browser and saves the untouched original: **Preview original .bmp image**, **Preview original .tif image** or **Download original .dng image**. JP2, TGA, PPM and QOI are refused by Are.na, so the gallery shows them but does not let you select them.
+
 HEIC, HEIF, AVIF, JPEG XL and ICO are uploaded as EPUB attachments with a separate JPEG cover. The EPUB contains the original file, uncompressed and unchanged. Use **Download original .ext image** in the Are.na block description to open the image in a browser, or unzip the EPUB to get the `original` file. Right-click or long-press and save the link (or Alt-click on desktop) to save the original. If a cover cannot be made on the device, the upload fails rather than silently dropping it or converting the file.
 
 Only byte-verified uploads (and paths you explicitly import) go into uploaded history. Prior versions did not keep verification results for past batches, so the app can only identify already-recorded unverified paths from the last batch.

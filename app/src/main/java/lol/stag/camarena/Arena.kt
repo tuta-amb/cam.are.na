@@ -304,18 +304,29 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
         .put("value", source).put("title", item.title).put("description", item.description()).apply { if (cover != null) put("cover_url", cover) }
         .put("metadata", JSONObject().put("relative_path", item.path).put("cam_upload_id", marker))
         .put("channels", JSONArray().put(JSONObject().put("id", channel.id))), onWait, beforePost = beforePost, refused = refused))
-    suspend fun addOriginalDownload(block: Block, kind: WrappedImage, name: String, size: Long, onWait: (Long) -> Unit) {
-        if (BuildConfig.DEMO || block.type != "Attachment") return // native blocks created before wrapping keep their original description
+    suspend fun addOriginalDownload(block: Block, media: Media, open: () -> InputStream, onWait: (Long) -> Unit) {
+        val wrapped = media.wrapped
+        var direct = media.direct
+        if (BuildConfig.DEMO || (wrapped == null && direct == null)) return
+        val type = if (wrapped != null) "Attachment" else "Image"
+        if (block.type != type) return // native blocks created before wrapping keep their original description
         val src = checkNotNull(block.original)
-        val link = originalDownloadLink(src, kind, name, size)
+        var name = media.name
+        if (direct == DirectImage.TIFF && withContext(Dispatchers.IO) { open().use(::hasDngTag) }) {
+            direct = DirectImage.DNG
+            name = name.substringBeforeLast('.') + ".dng"
+        }
+        val note = if (wrapped != null) originalDownloadLink(src, wrapped, media.name, media.bytes)
+            else directImageNote(src, checkNotNull(direct), name)
+        val lines = note.lines().filter { it.isNotEmpty() }
         val current = block(block.id, onWait)
-        check(current.state == "available" && current.type == "Attachment" && current.original == src)
+        check(current.state == "available" && current.type == type && current.original == src)
         val description = current.description.orEmpty().trimEnd()
-        if (description.lineSequence().any { it == link }) return // a timed-out response may already have saved it
+        if (description.lines().containsAll(lines)) return // a timed-out response may already have saved it
         check(!description.contains("https://tuta-amb.github.io/cam.are.na/unepub.html?")) { "The block already has a different original download link" }
-        val updated = if (description.isEmpty()) link else "$description\n\n$link"
+        val updated = if (description.isEmpty()) note else "$description\n\n$note"
         val saved = parseBlock(request("/blocks/${block.id}", JSONObject().put("description", updated), onWait, method = "PUT"))
-        check(saved.id == block.id && saved.description?.lineSequence()?.any { it == link } == true) { "Are.na did not save the original download link" }
+        check(saved.id == block.id && saved.description?.lines()?.containsAll(lines) == true) { "Are.na did not save the original download link" }
     }
     suspend fun block(id: Long, onWait: (Long) -> Unit) = try {
         if (BuildConfig.DEMO) Block(id, "available", "Image") else parseBlock(request("/blocks/$id", onWait = onWait))

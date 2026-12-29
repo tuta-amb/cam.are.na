@@ -54,6 +54,14 @@ internal object Preview {
                 throw e
             }
         }
+        // A format Are.na refuses, shown in the gallery but not selectable.
+        val row = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "scan.tga")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Travel/")
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/x-tga")
+        }
+        val uri = checkNotNull(resolver.insert(target, row))
+        checkNotNull(resolver.openOutputStream(uri)).use { out -> context.assets.open("0.jpg").use { it.copyTo(out) } }
         check(settings.edit().putBoolean("seeded", true).commit())
     }
 

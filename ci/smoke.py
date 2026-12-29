@@ -137,6 +137,8 @@ else:
         node('Gallery density'); shot('02c-appearance')
         tap('5 across'); adb('shell','input','keyevent','4'); tap('All'); node('Date range'); shot('03b-five-across')
         tap('Back'); tap('More'); tap('Appearance'); tap('3 across'); adb('shell','input','keyevent','4'); tap('All'); node('Date range'); shot('03c-three-across')
+        tap('Back'); tap('Travel'); node('Date range'); tap('scan.tga'); shot('03d-unsupported')
+        assert not any(n.get('text') == 'Choose channel' for n in nodes()), 'a refused format must not be selectable'
         tap('Back'); tap('More'); tap('Appearance'); tap('4 across')
         adb('shell','input','keyevent','4')
         node('Collections'); shot('02-collections')

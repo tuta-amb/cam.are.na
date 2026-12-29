@@ -471,7 +471,7 @@ internal class UploadService : Service() {
                         val verified = matchesMedia(this@UploadService, m) && app.arena.sameOriginal(state, m.bytes, original, wrapped = m.wrapped) {
                             show(Transfer(m.id, it, checking = true))
                         } && matchesMedia(this@UploadService, m)
-                        if (verified && kind != null) app.arena.addOriginalDownload(state, kind, m.name, m.bytes, wait)
+                        if (verified) app.arena.addOriginalDownload(state, m, original, wait)
                         app.db.success(batch.account, m, verified)
                         val finished = done.incrementAndGet()
                         notify.notify(10, notification(finished, entries.size))

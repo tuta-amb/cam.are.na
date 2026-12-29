@@ -18,6 +18,31 @@ class OriginalEpubTest {
             assertNull(WrappedImage.of(name, "image/*"))
     }
 
+    @Test fun directImagesGetPreviewLinksAndDngKeepsDownload() {
+        val url = "https://d2w9rnfcy7mm78.cloudfront.net/12/original_ab12.bmp"
+        assertEquals("[Preview original .bmp image](https://tuta-amb.github.io/cam.are.na/unepub.html?url=https%3A%2F%2Fd2w9rnfcy7mm78.cloudfront.net%2F12%2Foriginal_ab12.bmp#a%20b.bmp)",
+            directImageNote(url, DirectImage.BMP, "a b.bmp"))
+        assertTrue(directImageNote(url.replace("bmp", "tiff"), DirectImage.TIFF, "a.tif").startsWith("[Preview original .tif image]("))
+        val dng = directImageNote(url.replace("bmp", "tiff"), DirectImage.DNG, "a.dng")
+        assertTrue(dng.startsWith("[Download original .dng image]("))
+        assertTrue(dng.endsWith("#a.dng)\n\n(originally .DNG, encapsulated as .TIFF for Are.na)"))
+    }
+
+    @Test fun dngIsDecidedByItsTagInEitherByteOrder() {
+        fun tiff(little: Boolean, tag: Int): ByteArray {
+            val buffer = java.nio.ByteBuffer.allocate(40).order(if (little) java.nio.ByteOrder.LITTLE_ENDIAN else java.nio.ByteOrder.BIG_ENDIAN)
+            buffer.put(if (little) "II".toByteArray() else "MM".toByteArray()).putShort(42).putInt(12).position(12)
+            buffer.putShort(2).putShort(256).position(26)
+            buffer.putShort(tag.toShort())
+            return buffer.array()
+        }
+        for (little in listOf(true, false)) {
+            assertTrue(hasDngTag(tiff(little, 50706).inputStream()))
+            assertFalse(hasDngTag(tiff(little, 257).inputStream()))
+        }
+        assertFalse(hasDngTag(ByteArray(3).inputStream()))
+    }
+
     @Test fun archiveIncludesOnlyRequiredBookFilesAndExactOriginal() { runBlocking {
         val original = ByteArray(150_021) { it.toByte() }
         val name = "où & <y> \uD83D\uDCF7.ico"

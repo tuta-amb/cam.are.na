@@ -118,7 +118,7 @@ private fun duration(ms: Long): String {
     return when { s >= 3600 -> "${s / 3600}h ${(s / 60) % 60}m"; s >= 60 -> "${s / 60}m ${s % 60}s"; else -> "${s}s" }
 }
 
-@Composable internal fun JobScreen(batch: Batch, entries: List<Entry>, transfer: Transfer, active: Boolean,
+@Composable internal fun JobScreen(batch: Batch, entries: List<Entry>, transfers: Map<Long, Transfer>, active: Boolean,
     deleting: Boolean, removed: Int, deleteTotal: Int, back: () -> Unit, open: () -> Unit, retry: () -> Unit,
     verify: () -> Unit, trash: (Boolean) -> Unit) {
     val completed = remember(entries) { entries.filter { it.status == Status.SENT } }
@@ -132,7 +132,7 @@ private fun duration(ms: Long): String {
     val total = entries.size - big
     if (batch.running || active) {
         TransferScreen(if (active) "Uploading" else "Upload paused", completed.size, total,
-            left.map { it.media }, transfer, if (active) null else back, if (active) null else retry)
+            left.map { it.media }, transfers, if (active) null else back, if (active) null else retry)
         return
     }
     val bytes = completed.sumOf { it.media.bytes }
@@ -178,7 +178,7 @@ private fun duration(ms: Long): String {
     }
 }
 
-@Composable internal fun TransferScreen(title: String, done: Int, total: Int, pending: List<Media>, transfer: Transfer,
+@Composable internal fun TransferScreen(title: String, done: Int, total: Int, pending: List<Media>, transfers: Map<Long, Transfer>,
     back: (() -> Unit)? = null, resume: (() -> Unit)? = null) {
     Column(Modifier.fillMaxSize()) {
         Header(title, back)
@@ -192,7 +192,7 @@ private fun duration(ms: Long): String {
             if (resume != null) Button(resume, Modifier.fillMaxWidth()) { Text("Resume") }
         }
         LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(pending, key = { it.id }) { media -> FileCard(media, transfer.takeIf { it.id == media.id }) }
+            items(pending, key = { it.id }) { media -> FileCard(media, transfers[media.id]) }
         }
     }
 }

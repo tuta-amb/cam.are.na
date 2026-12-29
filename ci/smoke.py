@@ -52,6 +52,17 @@ def menu_has(label):
     return any(n.get('text') == label for n in nodes())
 
 
+def checking_while_sending():
+    # The first file is still being verified while the second one sends.
+    for _ in range(30):
+        texts = [n.get('text','') for n in nodes()]
+        if 'Checking original' in texts and any(t.endswith('MiB/s') for t in texts):
+            return
+        time.sleep(.2)
+    shot('failure')
+    raise AssertionError(('no overlap', texts))
+
+
 def shot(name):
     image = adb('exec-out', 'screencap', '-p')
     assert image.startswith(b'\x89PNG\r\n\x1a\n')
@@ -120,7 +131,7 @@ else:
             tap(label)
         tap('Choose channel'); node('Field notes'); shot('06-channel')
         tap('Field notes'); tap('Upload'); node('Uploading'); shot('07-upload')
-        node('Checking original'); shot('07b-checking-original')
+        checking_while_sending(); shot('07b-checking-original')
         node('Open channel'); shot('08-results')
         # Media management is offered once; declining leaves removal exactly as before.
         tap('Delete forever'); node('Not now'); shot('08b-media-prompt'); tap('Not now')

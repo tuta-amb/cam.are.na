@@ -19,8 +19,11 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Semaphore
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 
 internal enum class Status { QUEUED, BIG, FAILED, SENT, UNKNOWN, RETRY_ALLOWED }
 internal data class Entry(val media: Media, val status: Status, val block: Long = 0, val creating: Boolean = false, val removed: Boolean = false, val marker: String = "", val verified: Boolean = false, val sendMs: Long = 0)
@@ -229,7 +232,7 @@ internal class CamApp : Application() {
     val db by lazy { JobDb(this) }
     val settings by lazy { getSharedPreferences("settings", MODE_PRIVATE) }
     val store = MutableStateFlow(0L)
-    val transfer = MutableStateFlow(Transfer())
+    val transfer = MutableStateFlow(emptyMap<Long, Transfer>())
     val active = MutableStateFlow(false)
     val background = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val signingIn = MutableStateFlow(false)
@@ -293,6 +296,8 @@ internal class CamApp : Application() {
     }
 }
 
+private const val IN_FLIGHT = 4
+
 internal class UploadService : Service() {
     private val app get() = application as CamApp
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -311,7 +316,7 @@ internal class UploadService : Service() {
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { app.uploadIssue.value = (e as? HttpError)?.status ?: 0 }
             finally {
-                app.transfer.value = Transfer()
+                app.transfer.value = emptyMap()
                 app.active.value = false
                 app.changed()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -335,88 +340,105 @@ internal class UploadService : Service() {
         if (batch.account != me.id) return
         val start = SystemClock.elapsedRealtime()
         val entries = app.db.entries().filter { it.status != Status.BIG && !it.removed }
-        var done = entries.count { it.status == Status.SENT }
-        for (entry in entries.filter { it.status == Status.QUEUED }) {
-            currentCoroutineContext().ensureActive()
-            val m = entry.media
-            val wait = { w: Long -> app.transfer.value = app.transfer.value.copy(id = m.id, waiting = w > 0) }
-            val original = { checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(m.uri)))) }
-            var creating = entry.creating
-            var blockId = entry.block
-            try {
-                var state = when {
-                    creating -> {
-                        val found = app.arena.findUpload(batch.channel.id, batch.account, entry.marker, wait)
-                        if (found == null) { app.db.failed(m.id, uncertain = true); continue }
-                        blockId = found.id
-                        app.db.received(batch.account, m, found.id)
-                        creating = false
-                        found
-                    }
-                    blockId > 0 -> {
-                        app.transfer.value = Transfer(m.id, m.bytes, finishing = true)
-                        app.arena.block(blockId, wait)
-                    }
-                    else -> {
-                        check(matchesMedia(this@UploadService, m))
-                        val began = SystemClock.elapsedRealtime()
-                        var last = began - 200
-                        app.transfer.value = Transfer(m.id)
-                        suspend fun send(ticket: Ticket) = app.arena.put(ticket, m.bytes, original) { bytes ->
-                            val now = SystemClock.elapsedRealtime()
-                            if (bytes == m.bytes || now - last >= 150) {
-                                last = now
-                                app.transfer.value = Transfer(m.id, bytes, bytes * 1000.0 / (now - began).coerceAtLeast(1))
+        val done = AtomicInteger(entries.count { it.status == Status.SENT })
+        // One file sends bytes at a time. Saving and verification of earlier files carry on behind it,
+        // with at most IN_FLIGHT files unfinished so a slow Are.na can't pile up downloads.
+        coroutineScope {
+            val slots = Semaphore(IN_FLIGHT)
+            for (entry in entries.filter { it.status == Status.QUEUED }) {
+                slots.acquire()
+                val m = entry.media
+                val sent = CompletableDeferred<Unit>()
+                launch {
+                    fun show(state: Transfer) = app.transfer.update { it + (state.id to state) }
+                    val wait = { w: Long -> app.transfer.update { it + (m.id to (it[m.id] ?: Transfer(m.id)).copy(waiting = w > 0)) } }
+                    val original = { checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(m.uri)))) }
+                    var creating = entry.creating
+                    var blockId = entry.block
+                    if (creating || blockId > 0) sent.complete(Unit)  // nothing left to send
+                    try {
+                        var state = when {
+                            creating -> {
+                                val found = app.arena.findUpload(batch.channel.id, batch.account, entry.marker, wait)
+                                if (found == null) { app.db.failed(m.id, uncertain = true); return@launch }
+                                blockId = found.id
+                                app.db.received(batch.account, m, found.id)
+                                creating = false
+                                found
+                            }
+                            blockId > 0 -> {
+                                show(Transfer(m.id, m.bytes, finishing = true))
+                                app.arena.block(blockId, wait)
+                            }
+                            else -> {
+                                check(matchesMedia(this@UploadService, m))
+                                val began = SystemClock.elapsedRealtime()
+                                var last = began - 200
+                                show(Transfer(m.id))
+                                suspend fun send(ticket: Ticket) = app.arena.put(ticket, m.bytes, original) { bytes ->
+                                    val now = SystemClock.elapsedRealtime()
+                                    if (bytes == m.bytes || now - last >= 150) {
+                                        last = now
+                                        show(Transfer(m.id, bytes, bytes * 1000.0 / (now - began).coerceAtLeast(1)))
+                                    }
+                                }
+                                // Fetch immediately before PUT. Retry an expired cloud ticket once, before any block exists.
+                                var ticket = app.arena.presign(listOf(m), wait).single()
+                                val sendMs = try { send(ticket) }
+                                catch (e: HttpError) {
+                                    if (e.status !in setOf(400, 403) || !e.storage) throw e
+                                    ticket = app.arena.presign(listOf(m), wait).single()
+                                    send(ticket)
+                                }
+                                app.db.sent(m.id, sendMs)
+                                currentCoroutineContext().ensureActive()
+                                check(matchesMedia(this@UploadService, m))
+                                show(Transfer(m.id, m.bytes, finishing = true))
+                                sent.complete(Unit)  // bytes are up: the next file may start
+                                val marker = java.util.UUID.randomUUID().toString()
+                                val result = app.arena.create(m, batch.channel, source = ticket.source, marker = marker, onWait = wait,
+                                    beforePost = { app.db.creating(batch.account, batch.channel.id, m, marker); creating = true },
+                                    refused = { app.db.refused(batch.account, m, marker); creating = false })
+                                app.db.received(batch.account, m, result.id)
+                                blockId = result.id
+                                creating = false
+                                result
                             }
                         }
-                        // Fetch immediately before PUT. Retry an expired cloud ticket once, before any block exists.
-                        var ticket = app.arena.presign(listOf(m), wait).single()
-                        val sendMs = try { send(ticket) }
-                        catch (e: HttpError) {
-                            if (e.status !in setOf(400, 403) || !e.storage) throw e
-                            ticket = app.arena.presign(listOf(m), wait).single()
-                            send(ticket)
+                        var polls = 0
+                        while (state.state == "processing" && polls < 10) {
+                            delay((1L shl polls++).coerceAtMost(15) * 1000)
+                            state = app.arena.block(state.id, wait)
                         }
-                        app.db.sent(m.id, sendMs)
-                        currentCoroutineContext().ensureActive()
-                        check(matchesMedia(this@UploadService, m))
-                        app.transfer.value = Transfer(m.id, m.bytes, finishing = true)
-                        val marker = java.util.UUID.randomUUID().toString()
-                        val result = app.arena.create(m, batch.channel, source = ticket.source, marker = marker, onWait = wait,
-                            beforePost = { app.db.creating(batch.account, batch.channel.id, m, marker); creating = true },
-                            refused = { app.db.refused(batch.account, m, marker); creating = false })
-                        app.db.received(batch.account, m, result.id)
-                        blockId = result.id
-                        creating = false
-                        result
+                        if (state.state == "failed" || (state.state == "available" && state.type !in setOf("Image", "Attachment", "Embed"))) {
+                            app.db.terminal(m.id)
+                            return@launch
+                        }
+                        check(state.state == "available")
+                        check(app.arena.connected(state.id, batch.channel.id, wait))
+                        show(Transfer(m.id, checking = true))
+                        val verified = matchesMedia(this@UploadService, m) && app.arena.sameOriginal(state, m.bytes, original) {
+                            show(Transfer(m.id, it, checking = true))
+                        } && matchesMedia(this@UploadService, m)
+                        app.db.success(batch.account, m, verified)
+                        val finished = done.incrementAndGet()
+                        notify.notify(10, notification(finished, entries.size))
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        if (e is HttpError && e.status == 401 && !e.storage) {
+                            throw e
+                        }
+                        if (blockId > 0 && e is HttpError && e.status == 404 && e.missingBlock) app.db.terminal(m.id)
+                        else app.db.failed(m.id, uncertain = creating)
+                    } finally {
+                        app.transfer.update { it - m.id }
+                        app.changed()
+                        slots.release()
+                        sent.complete(Unit)
                     }
                 }
-                var polls = 0
-                while (state.state == "processing" && polls < 10) {
-                    delay((1L shl polls++).coerceAtMost(15) * 1000)
-                    state = app.arena.block(state.id, wait)
-                }
-                if (state.state == "failed" || (state.state == "available" && state.type !in setOf("Image", "Attachment", "Embed"))) {
-                    app.db.terminal(m.id)
-                    continue
-                }
-                check(state.state == "available")
-                check(app.arena.connected(state.id, batch.channel.id, wait))
-                app.transfer.value = Transfer(m.id, checking = true)
-                val verified = matchesMedia(this@UploadService, m) && app.arena.sameOriginal(state, m.bytes, original) {
-                    app.transfer.value = Transfer(m.id, it, checking = true)
-                } && matchesMedia(this@UploadService, m)
-                app.db.success(batch.account, m, verified)
-                done++
-                notify.notify(10, notification(done, entries.size))
-            } catch (e: Exception) {
-                if (e is CancellationException) throw e
-                if (e is HttpError && e.status == 401 && !e.storage) {
-                    throw e
-                }
-                if (blockId > 0 && e is HttpError && e.status == 404 && e.missingBlock) app.db.terminal(m.id)
-                else app.db.failed(m.id, uncertain = creating)
-            } finally { app.changed() }
+                sent.await()
+            }
         }
         app.db.finish(SystemClock.elapsedRealtime() - start)
     }

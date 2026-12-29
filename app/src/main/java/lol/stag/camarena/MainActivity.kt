@@ -77,7 +77,7 @@ internal class MainActivity : ComponentActivity() {
         val checkingSignIn by app.signingIn.collectAsState()
         val resumed by resume.collectAsState()
         val updated by app.store.collectAsState()
-        val transfer by app.transfer.collectAsState()
+        val transfers by app.transfer.collectAsState()
         val active by app.active.collectAsState()
         var signedIn by remember { mutableStateOf(BuildConfig.DEMO || app.auth.token() != null) }
         var profile by remember { mutableStateOf<Profile?>(null) }
@@ -349,8 +349,8 @@ internal class MainActivity : ComponentActivity() {
                         account == null -> Welcome(signBusy || checkingSignIn, signedIn) {
                             if (signedIn) profileAttempt++ else if (!runCatching { open(app.auth.start()) }.getOrDefault(false)) { app.auth.cancelStart(); fault = "Couldn't open Are.na" }
                         }
-                        verifyInProgress -> TransferScreen("Verifying", checkedFiles, verifyFiles.size, verifyFiles.drop(checkedFiles), verifyTransfer)
-                        canSeeJob && current != null -> JobScreen(current, entries, transfer, active, removal != null, removal?.done ?: 0, removal?.total ?: 0, back,
+                        verifyInProgress -> TransferScreen("Verifying", checkedFiles, verifyFiles.size, verifyFiles.drop(checkedFiles), mapOf(verifyTransfer.id to verifyTransfer))
+                        canSeeJob && current != null -> JobScreen(current, entries, transfers, active, removal != null, removal?.done ?: 0, removal?.total ?: 0, back,
                             open = { open(Uri.parse(current.channel.url)) }, retry = {
                                 if (!location) { sheet = "location" } else if (!starting) scope.launch {
                                     starting = true

@@ -1,6 +1,6 @@
 package lol.stag.camarena
 
-import android.content.ContentResolver
+import android.content.Context
 import android.content.ContentUris
 import android.net.Uri
 import android.provider.MediaStore
@@ -13,7 +13,7 @@ import java.util.Locale
 private const val MIB = 1_048_576L
 internal data class Media(
     val id: Long, val uri: String, val directory: String, val name: String,
-    val mime: String, val bytes: Long, val taken: Long, val modified: Long, val generation: Long = 0
+    val mime: String, val bytes: Long, val taken: Long, val modified: Long, val generation: Long = 0, val volumeVersion: String = ""
 ) {
     val path get() = directory.trimEnd('/') + "/" + name
     val isRaw get() = name.endsWith(".dng", true)
@@ -70,13 +70,18 @@ internal fun stackMedia(media: List<Media>): List<Stack> = media.groupBy { item 
     }.sortedWith(compareByDescending<Edition> { it.cover }.thenBy { it.media.isRaw }.thenBy { it.label == "EDIT" }.thenBy { it.media.name })
     val knownPair = editions.any { it.cover || it.label == "RAW" || it.label == "OG" || it.label == "EDIT" || it.label?.toIntOrNull() != null ||
         family.containsMatchIn(pixels.matchEntire(it.media.title)?.groupValues?.get(2).orEmpty().uppercase(Locale.ROOT)) }
-    if (knownPair) listOf(Stack(editions)) else editions.map { Stack(listOf(it)) }
+    val (recognized, unknown) = editions.partition { it.label != "??" }
+    if (knownPair && recognized.isNotEmpty()) listOf(Stack(recognized)) + unknown.map { Stack(listOf(it)) }
+    else editions.map { Stack(listOf(it)) }
 }.sortedWith(compareByDescending<Stack> { it.cover.taken }.thenByDescending { it.key })
 
-internal fun scanMedia(resolver: ContentResolver): List<Media> {
+private val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
+internal fun scanMedia(context: Context): List<Media> {
+    val resolver = context.contentResolver
+    val version = MediaStore.getVersion(context, volume)
     val cols = arrayOf("_id", "relative_path", "_display_name", "mime_type", "_size", "datetaken", "date_modified", "date_added", "media_type", "generation_modified")
     val table = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    return resolver.query(table, cols, "(media_type=1 OR media_type=3) AND is_pending=0 AND is_trashed=0", null, "datetaken DESC")?.use { cur ->
+    val items = resolver.query(table, cols, "(media_type=1 OR media_type=3) AND is_pending=0 AND is_trashed=0", null, "datetaken DESC")?.use { cur ->
         buildList {
             while (cur.moveToNext()) {
                 val id = cur.getLong(0)
@@ -87,14 +92,18 @@ internal fun scanMedia(resolver: ContentResolver): List<Media> {
                 val mime = cur.getString(3) ?: if (image) "image/*" else "video/*"
                 val modified = cur.getLong(6)
                 val taken = cur.getLong(5).takeIf { it > 0 } ?: (modified.takeIf { it > 0 } ?: cur.getLong(7)) * 1000
-                add(Media(id, ContentUris.withAppendedId(typed, id).toString(), directory, name, mime, cur.getLong(4), taken, modified, cur.getLong(9)))
+                add(Media(id, ContentUris.withAppendedId(typed, id).toString(), directory, name, mime, cur.getLong(4), taken, modified, cur.getLong(9), version))
             }
         }
     } ?: emptyList()
+    check(version == MediaStore.getVersion(context, volume))
+    return items
 }
 
-internal fun matchesMedia(resolver: ContentResolver, item: Media): Boolean = runCatching {
-    resolver.query(Uri.parse(item.uri), arrayOf("relative_path", "_display_name", "_size", "date_modified", "is_trashed", "generation_modified"), null, null, null)?.use { c ->
+internal fun matchesMedia(context: Context, item: Media): Boolean = runCatching {
+    if (item.volumeVersion.isBlank() || item.volumeVersion != MediaStore.getVersion(context, volume)) return false
+    val equal = context.contentResolver.query(Uri.parse(item.uri), arrayOf("relative_path", "_display_name", "_size", "date_modified", "is_trashed", "generation_modified"), null, null, null)?.use { c ->
         c.moveToFirst() && c.getString(0) == item.directory && c.getString(1) == item.name && c.getLong(2) == item.bytes && c.getLong(3) == item.modified && c.getInt(4) == 0 && item.generation != 0L && c.getLong(5) == item.generation
     } ?: false
+    equal && item.volumeVersion == MediaStore.getVersion(context, volume)
 }.getOrDefault(false)

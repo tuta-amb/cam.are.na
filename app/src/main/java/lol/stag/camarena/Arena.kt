@@ -172,6 +172,15 @@ internal data class Ticket(val url: String, val key: String, val mime: String) {
     val source get() = TEMP + key.split('/').joinToString("/") { it.encoded() }
 }
 internal data class Block(val id: Long, val state: String, val type: String, val original: String? = null)
+internal fun parseBlock(o: JSONObject): Block {
+    val type = o.getString("type")
+    val original = when (type) {
+        "Image" -> o.optJSONObject("image")?.stringOrNull("src")
+        "Attachment" -> o.optJSONObject("attachment")?.stringOrNull("url")
+        else -> null
+    }
+    return Block(o.getLong("id"), o.getString("state"), type, original)
+}
 
 internal class Arena(private val auth: Auth) {
     private val readGate = Mutex()
@@ -183,7 +192,8 @@ internal class Arena(private val auth: Auth) {
     private fun now() = android.os.SystemClock.elapsedRealtime()
     private fun waitForReset(budget: Budget?) = budget?.reset?.let { (it * 1000 - System.currentTimeMillis()).coerceIn(0L, 3_600_000L) }
     private fun pause(bucket: String, until: Long) = synchronized(blocked) { blocked[bucket] = maxOf(blocked[bucket] ?: 0, until) }
-    suspend fun request(path: String, data: JSONObject? = null, onWait: (Long) -> Unit = {}, units: Int = 1): JSONObject =
+    suspend fun request(path: String, data: JSONObject? = null, onWait: (Long) -> Unit = {}, units: Int = 1,
+        beforePost: () -> Unit = {}, refused: () -> Unit = {}): JSONObject =
         (if (data == null) readGate else writeGate).withLock {
         val write = data != null
         val buckets = if (write) listOf("write-minute", "write-hour") else listOf("read-minute")
@@ -207,8 +217,18 @@ internal class Arena(private val auth: Auth) {
             val token = auth.token() ?: throw HttpError(401, null)
             if (write) writeTimes.addLast(at to units)
             try {
-                val reply = withContext(Dispatchers.IO) { response(API + path, if (write) "POST" else "GET", token,
-                    mime = data?.let { "application/json" }, data = data?.toString()?.encodeToByteArray()) }
+                val reply = withContext(Dispatchers.IO) {
+                    val body = data?.toString()?.encodeToByteArray()
+                    currentCoroutineContext().ensureActive()
+                    if (write) beforePost()
+                    try {
+                        response(API + path, if (write) "POST" else "GET", token,
+                            mime = data?.let { "application/json" }, data = body)
+                    } catch (e: HttpError) {
+                        if (write && e.status in setOf(400, 401, 403, 404, 422, 429)) refused()
+                        throw e
+                    }
+                }
                 if (write && reply.budget.cost != null) { writeTimes.removeLast(); writeTimes.addLast(at to reply.budget.cost) }
                 if (reply.budget.remaining == 0) pause(reply.budget.bucket?.takeIf { it in buckets } ?: buckets.first(), now() + (waitForReset(reply.budget) ?: 1000))
                 return@withLock reply.body
@@ -267,14 +287,13 @@ internal class Arena(private val auth: Auth) {
         response(ticket.url, "PUT", mime = ticket.mime, stream = read, size = size, progress = progress)
         Unit
     }
-    private fun block(o: JSONObject) = Block(o.getLong("id"), o.getString("state"), o.getString("type"),
-        o.optJSONObject("attachment")?.stringOrNull("url") ?: o.optJSONObject("image")?.stringOrNull("src"))
-    suspend fun create(item: Media, channel: Channel, source: String, marker: String, onWait: (Long) -> Unit): Block =
-        if (BuildConfig.DEMO) Block(item.id, "available", if (item.video) "Attachment" else "Image") else block(request("/blocks", JSONObject()
+    suspend fun create(item: Media, channel: Channel, source: String, marker: String, onWait: (Long) -> Unit,
+        beforePost: () -> Unit, refused: () -> Unit): Block =
+        if (BuildConfig.DEMO) { beforePost(); Block(item.id, "available", if (item.video) "Attachment" else "Image") } else parseBlock(request("/blocks", JSONObject()
         .put("value", source).put("title", item.title).put("description", item.description())
         .put("metadata", JSONObject().put("relative_path", item.path).put("cam_upload_id", marker))
-        .put("channels", JSONArray().put(JSONObject().put("id", channel.id))), onWait))
-    suspend fun block(id: Long, onWait: (Long) -> Unit) = try { block(request("/blocks/$id", onWait = onWait)) }
+        .put("channels", JSONArray().put(JSONObject().put("id", channel.id))), onWait, beforePost = beforePost, refused = refused))
+    suspend fun block(id: Long, onWait: (Long) -> Unit) = try { parseBlock(request("/blocks/$id", onWait = onWait)) }
     catch (e: HttpError) { if (e.status != 404) throw e else throw HttpError(404, null, missingBlock = true) }
     private suspend fun find(path: String, maxPages: Int, wait: (Long) -> Unit, match: (JSONObject) -> Boolean): JSONObject? {
         for (page in 1..maxPages) {
@@ -312,25 +331,39 @@ internal class Arena(private val auth: Auth) {
             }
             try {
                 if (c.responseCode != 200 || (c.contentLengthLong >= 0 && c.contentLengthLong != size)) return@withContext false
-                val remote = c.inputStream.buffered(); val left = ByteArray(65536); val right = ByteArray(left.size)
-                remote.use { r -> local().buffered().use { l ->
-                    var seen = 0L
+                c.inputStream.buffered().use { remote -> local().buffered().use { source ->
                     var lastProgress = now() - 200
-                    while (seen < size) {
-                        currentCoroutineContext().ensureActive()
-                        val count = minOf(left.size.toLong(), size - seen).toInt()
-                        fun fill(stream: InputStream, buf: ByteArray): Boolean {
-                            var n = 0
-                            while (n < count) { val got = stream.read(buf, n, count - n); if (got <= 0) return false; n += got }
-                            return true
-                        }
-                        if (!fill(l, left) || !fill(r, right) || (0 until count).any { left[it] != right[it] }) return@withContext false
-                        seen += count
+                    originalsMatch(source, remote, size) { seen ->
                         if (seen == size || now() - lastProgress >= 150) { lastProgress = now(); onProgress(seen) }
                     }
-                    l.read() == -1 && r.read() == -1
                 } }
             } finally { c.disconnect() }
         } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; false }
     }
+}
+
+internal suspend fun originalsMatch(local: InputStream, remote: InputStream, size: Long, progress: (Long) -> Unit = {}): Boolean {
+    if (size < 0) return false
+    val left = ByteArray(65_536)
+    val right = ByteArray(left.size)
+    var seen = 0L
+    while (seen < size) {
+        currentCoroutineContext().ensureActive()
+        val count = minOf(left.size.toLong(), size - seen).toInt()
+        fun fill(stream: InputStream, buf: ByteArray): Boolean {
+            var n = 0
+            while (n < count) {
+                val got = stream.read(buf, n, count - n)
+                if (got <= 0) return false
+                n += got
+            }
+            return true
+        }
+        if (!fill(local, left) || !fill(remote, right) || (0 until count).any { left[it] != right[it] }) return false
+        seen += count
+        if (seen < size) progress(seen)
+    }
+    if (local.read() != -1 || remote.read() != -1) return false
+    progress(seen)
+    return true
 }

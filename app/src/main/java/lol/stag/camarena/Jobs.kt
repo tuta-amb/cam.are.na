@@ -29,11 +29,11 @@ internal data class Unconfirmed(val channel: Long, val marker: String)
 internal data class Removal(val batch: Long, val permanent: Boolean, val total: Int, val done: Int, val skipped: Int, val inflight: Boolean)
 internal data class Transfer(val id: Long = -1, val bytes: Long = 0, val speed: Double = 0.0, val waiting: Boolean = false, val finishing: Boolean = false, val checking: Boolean = false)
 
-internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqlite", null, 3) {
+internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqlite", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE uploads (account INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(account,path))")
         db.execSQL("CREATE TABLE batch (account INTEGER NOT NULL, channel TEXT NOT NULL, started INTEGER NOT NULL, elapsed INTEGER NOT NULL, running INTEGER NOT NULL)")
-        db.execSQL("CREATE TABLE queue (id INTEGER PRIMARY KEY, uri TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, taken INTEGER NOT NULL, modified INTEGER NOT NULL, status TEXT NOT NULL, block INTEGER NOT NULL DEFAULT 0, creating INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, marker TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0)")
+        db.execSQL("CREATE TABLE queue (id INTEGER PRIMARY KEY, uri TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, taken INTEGER NOT NULL, modified INTEGER NOT NULL, status TEXT NOT NULL, block INTEGER NOT NULL DEFAULT 0, creating INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, marker TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0, volume_version TEXT NOT NULL DEFAULT '')")
         createRemoval(db)
     }
     private fun createRemoval(db: SQLiteDatabase) {
@@ -48,6 +48,10 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
             createRemoval(db)
         }
         if (oldVersion < 3) db.execSQL("ALTER TABLE queue ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE queue ADD COLUMN volume_version TEXT NOT NULL DEFAULT ''")
+            db.execSQL("UPDATE queue SET verified=0 WHERE volume_version=''")
+        }
     }
     private fun SQLiteDatabase.count(sql: String, vararg args: String) = rawQuery(sql, args).use { c -> c.moveToFirst(); c.getInt(0) }
     fun removal(): Removal? = readableDatabase.rawQuery("SELECT * FROM removal", null).use { c ->
@@ -108,8 +112,8 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         for (m in items) check(db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=?", "$account", m.path) == 0) { "Check the earlier upload for ${m.name}" }
         db.delete("batch", null, null); db.delete("queue", null, null)
         db.execSQL("INSERT INTO batch VALUES (?, ?, ?, 0, 1)", arrayOf<Any>(account, channel.json().toString(), System.currentTimeMillis()))
-        for (m in items.distinctBy { it.id }) db.execSQL("INSERT INTO queue (id, uri, folder, name, mime, bytes, taken, modified, status, generation) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            arrayOf<Any>(m.id, m.uri, m.directory, m.name, m.mime, m.bytes, m.taken, m.modified, if (m.tooLarge) Status.BIG.name else Status.QUEUED.name, m.generation))
+        for (m in items.distinctBy { it.id }) db.execSQL("INSERT INTO queue (id, uri, folder, name, mime, bytes, taken, modified, status, generation, volume_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            arrayOf<Any>(m.id, m.uri, m.directory, m.name, m.mime, m.bytes, m.taken, m.modified, if (m.tooLarge) Status.BIG.name else Status.QUEUED.name, m.generation, m.volumeVersion))
     }
     fun retry() = tx { db ->
         db.execSQL("UPDATE queue SET status='QUEUED' WHERE status IN ('FAILED','UNKNOWN') AND removed=0")
@@ -119,7 +123,10 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         it.execSQL("INSERT INTO ambiguity VALUES (?,?,?,?)", arrayOf<Any>(account, media.path, channel, marker))
         it.execSQL("UPDATE queue SET creating=1, marker=? WHERE id=?", arrayOf<Any>(marker, media.id))
     }
-    fun safe(account: Long, media: Media) = tx { it.execSQL("DELETE FROM ambiguity WHERE account=? AND path=?", arrayOf<Any>(account, media.path)) }
+    fun refused(account: Long, media: Media, marker: String) = tx { db ->
+        db.execSQL("DELETE FROM ambiguity WHERE account=? AND path=? AND marker=?", arrayOf<Any>(account, media.path, marker))
+        db.execSQL("UPDATE queue SET creating=0, marker='' WHERE id=? AND marker=?", arrayOf<Any>(media.id, marker))
+    }
     fun ambiguous(account: Long): Set<String> = readableDatabase.rawQuery("SELECT path FROM ambiguity WHERE account=?", arrayOf("$account")).use { c ->
         buildSet { while (c.moveToNext()) add(c.getString(0)) }
     }
@@ -139,11 +146,20 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         "SELECT channel, marker FROM ambiguity WHERE account=? AND path=?", arrayOf("$account", path)).use { c ->
         if (c.moveToFirst()) Unconfirmed(c.getLong(0), c.getString(1)) else null
     }
-    fun recovered(account: Long, media: Media, record: Unconfirmed) = tx { db ->
+    fun recovered(account: Long, media: Media, record: Unconfirmed, block: Long) = tx { db ->
         if (db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=? AND marker=?", "$account", media.path, record.marker) == 1) {
             db.execSQL("DELETE FROM ambiguity WHERE account=? AND path=?", arrayOf<Any>(account, media.path))
             db.execSQL("INSERT OR IGNORE INTO uploads VALUES (?, ?)", arrayOf<Any>(account, media.path))
-            db.execSQL("UPDATE queue SET creating=0, status='SENT' WHERE marker=?", arrayOf(record.marker))
+            if (db.count("SELECT COUNT(*) FROM batch WHERE account=? AND running=0", "$account") == 1) {
+                db.rawQuery("SELECT * FROM queue WHERE marker=?", arrayOf(record.marker)).use { c ->
+                    if (c.moveToFirst()) {
+                        val entry = c.entry()
+                        if (batch()?.channel?.id == record.channel) db.execSQL(
+                            "UPDATE queue SET creating=0, status='SENT', block=?, verified=? WHERE marker=?",
+                            arrayOf<Any>(block, if (entry.media == media && !entry.removed) 1 else 0, record.marker))
+                    }
+                }
+            }
         }
     }
     fun finish(elapsed: Long) { writableDatabase.execSQL("UPDATE batch SET running=0, elapsed=elapsed+?", arrayOf(elapsed)) }
@@ -153,7 +169,7 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
     fun entries(): List<Entry> = readableDatabase.rawQuery("SELECT * FROM queue ORDER BY taken DESC, id DESC", null).use { c ->
         buildList { while (c.moveToNext()) add(c.entry()) }
     }
-    private fun Cursor.entry() = Entry(Media(getLong(0), getString(1), getString(2), getString(3), getString(4), getLong(5), getLong(6), getLong(7), getLong(14)),
+    private fun Cursor.entry() = Entry(Media(getLong(0), getString(1), getString(2), getString(3), getString(4), getLong(5), getLong(6), getLong(7), getLong(14), getString(15)),
         Status.valueOf(getString(8)), getLong(9), getInt(10) != 0, getInt(11) != 0, getString(12), getInt(13) != 0)
 }
 
@@ -251,7 +267,7 @@ internal class UploadService : Service() {
                     }
                     blockId > 0 -> app.arena.block(blockId, wait)
                     else -> {
-                        check(matchesMedia(contentResolver, m))
+                        check(matchesMedia(this@UploadService, m))
                         val began = SystemClock.elapsedRealtime()
                         var last = began - 200
                         app.transfer.value = Transfer(m.id)
@@ -271,12 +287,12 @@ internal class UploadService : Service() {
                             send(ticket)
                         }
                         currentCoroutineContext().ensureActive()
-                        check(matchesMedia(contentResolver, m))
+                        check(matchesMedia(this@UploadService, m))
                         app.transfer.value = Transfer(m.id, m.bytes, finishing = true)
                         val marker = java.util.UUID.randomUUID().toString()
-                        app.db.creating(batch.account, batch.channel.id, m, marker)
-                        creating = true
-                        val result = app.arena.create(m, batch.channel, source = ticket.source, marker = marker, onWait = wait)
+                        val result = app.arena.create(m, batch.channel, source = ticket.source, marker = marker, onWait = wait,
+                            beforePost = { app.db.creating(batch.account, batch.channel.id, m, marker); creating = true },
+                            refused = { app.db.refused(batch.account, m, marker); creating = false })
                         app.db.received(batch.account, m, result.id)
                         blockId = result.id
                         creating = false
@@ -295,22 +311,19 @@ internal class UploadService : Service() {
                 check(state.state == "available")
                 check(app.arena.connected(state.id, batch.channel.id, wait))
                 app.transfer.value = Transfer(m.id, checking = true)
-                val verified = matchesMedia(contentResolver, m) && app.arena.sameOriginal(state, m.bytes, original) {
+                val verified = matchesMedia(this@UploadService, m) && app.arena.sameOriginal(state, m.bytes, original) {
                     app.transfer.value = Transfer(m.id, it, checking = true)
-                } && matchesMedia(contentResolver, m)
+                } && matchesMedia(this@UploadService, m)
                 app.db.success(batch.account, m, verified)
                 done++
                 notify.notify(10, notification(done, entries.size))
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (e is HttpError && e.status == 401 && !e.storage) {
-                    if (creating && !entry.creating) app.db.received(batch.account, m, 0L)
                     throw e
                 }
-                val refused = e is HttpError && e.status in listOf(400, 403, 404, 422, 429)
-                if (refused && creating && !entry.creating) app.db.safe(batch.account, m)
                 if (blockId > 0 && e is HttpError && e.status == 404 && e.missingBlock) app.db.terminal(m.id)
-                else app.db.failed(m.id, uncertain = creating && (entry.creating || !refused))
+                else app.db.failed(m.id, uncertain = creating)
             } finally { app.changed() }
         }
         app.db.finish(SystemClock.elapsedRealtime() - start)

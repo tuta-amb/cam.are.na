@@ -171,7 +171,7 @@ internal class MainActivity : ComponentActivity() {
                     if (operation.skipped > 0) ". ${operation.skipped} missing or changed." else ""
                 app.changed()
             } else {
-                val valid = withContext(Dispatchers.IO) { candidates.filter { matchesMedia(contentResolver, it) } }
+                val valid = withContext(Dispatchers.IO) { candidates.filter { matchesMedia(this@MainActivity, it) } }
                 if (valid.isEmpty()) {
                     withContext(Dispatchers.IO) { app.db.launchRemoval(operation.batch, emptyList(), candidates.map { it.id }) }
                     app.changed()
@@ -218,7 +218,7 @@ internal class MainActivity : ComponentActivity() {
         }
         LaunchedEffect(profile?.id, resumed, scan, permission) {
             if (profile == null || !permission) { library = emptyList(); libraryReady = false; return@LaunchedEffect }
-            try { library = withContext(Dispatchers.IO) { scanMedia(contentResolver) }; libraryReady = true }
+            try { library = withContext(Dispatchers.IO) { scanMedia(this@MainActivity) }; libraryReady = true }
             catch (e: Exception) { if (e is CancellationException) throw e; fault = "Couldn't open your library"; libraryReady = true }
         }
         LaunchedEffect(sessionIssue) {
@@ -343,7 +343,7 @@ internal class MainActivity : ComponentActivity() {
                             if (requested.isNotEmpty()) scope.launch {
                                 starting = true
                                 try {
-                                    val items = withContext(Dispatchers.IO) { proposed.filter { matchesMedia(contentResolver, it) } }
+                                    val items = withContext(Dispatchers.IO) { proposed.filter { matchesMedia(this@MainActivity, it) } }
                                     val blocked = items.count { it.path in ambiguous }
                                     when {
                                         items.size != requested.size -> {
@@ -357,8 +357,8 @@ internal class MainActivity : ComponentActivity() {
                                                     val block = app.arena.findUpload(record.channel, account.id, record.marker) {} ?: return@count false
                                                     if (block.state != "available" || !app.arena.connected(block.id, record.channel) {}) return@count false
                                                     val original = { checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(media.uri)))) }
-                                                    if (!app.arena.sameOriginal(block, media.bytes, original) || !matchesMedia(contentResolver, media)) return@count false
-                                                    app.db.recovered(account.id, media, record)
+                                                    if (!app.arena.sameOriginal(block, media.bytes, original) || !matchesMedia(this@MainActivity, media)) return@count false
+                                                    app.db.recovered(account.id, media, record, block.id)
                                                     true
                                                 }
                                             }

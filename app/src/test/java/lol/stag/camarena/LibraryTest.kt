@@ -73,4 +73,33 @@ class LibraryTest {
         assertThrows(IllegalArgumentException::class.java) { HistoryBackup.write(setOf("/storage/absolute.jpg")) }
         assertThrows(IllegalArgumentException::class.java) { HistoryBackup.read("{}".byteInputStream()) }
     }
+    @Test fun unknownEditionsStayOutOfKnownStack() {
+        val stem = "PXL_20261229_081000100."
+        val editions = stackMedia(listOf(media(stem+"TS-000.jpg"), media(stem+"TS-001.jpg", 2), media(stem+"FUTURE.jpg", 3)))
+        assertEquals(2, editions.size)
+        assertEquals(listOf("TOP SHOT", "TOP SHOT"), editions.single { it.editions.size == 2 }.editions.map { it.label })
+        assertEquals("??", editions.single { it.editions.size == 1 }.editions.single().label)
+    }
+
+    @Test fun onlyCanonicalOriginalForSupportedType() {
+        fun parse(type: String, attachment: Boolean = false): Block {
+            val image = org.json.JSONObject().put("src", "image-file")
+            val payload = org.json.JSONObject().put("id", 77).put("state", "available").put("type", type).put("image", image)
+            if (attachment) payload.put("attachment", org.json.JSONObject().put("url", "attachment-file"))
+            return parseBlock(payload)
+        }
+        assertEquals("image-file", parse("Image", true).original)
+        assertEquals("attachment-file", parse("Attachment", true).original)
+        assertNull(parse("Attachment").original)
+        assertNull(parse("Embed", true).original)
+    }
+
+    @Test fun comparatorRequiresAllBytesAndNoTrailingData() { kotlinx.coroutines.runBlocking {
+        val bytes = ByteArray(65_545) { it.toByte() }
+        suspend fun same(other: ByteArray) = originalsMatch(bytes.inputStream(), other.inputStream(), bytes.size.toLong())
+        assertTrue(same(bytes))
+        assertFalse(same(bytes.copyOf(bytes.size + 1)))
+        assertFalse(same(bytes.copyOf(bytes.size - 1)))
+        assertFalse(same(bytes.clone().apply { this[lastIndex] = 0 }))
+    } }
 }

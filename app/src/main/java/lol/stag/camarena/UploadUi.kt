@@ -39,7 +39,7 @@ import java.util.Locale
     LaunchedEffect(profile.id, generation) {
         loading = true; channels = emptyList(); error = null
         try { app.arena.channels(profile.id) { channels = channels + it } }
-        catch (e: Exception) { if (e is CancellationException) throw e; error = "Couldn't load channels" }
+        catch (e: Exception) { if (e is CancellationException) throw e; if (e is HttpError && e.status == 401) app.uploadIssue.value = 401 else error = "Couldn't load channels" }
         finally { loading = false }
     }
     fun resolve(channel: String, owner: String? = null) {
@@ -52,6 +52,7 @@ import java.util.Locale
                 chosen(result)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
+                if (e is HttpError && e.status == 401) app.uploadIssue.value = 401
                 error = if (e is HttpError && e.status == 404) "Channel not found" else "Couldn't open this channel"
             } finally { lookup = false }
         }
@@ -158,9 +159,9 @@ private fun duration(ms: Long): String {
             StatRow("${completed.size}" to "uploaded", sizeText(bytes) to "total")
             StatRow(duration(batch.elapsed) to "time", String.format(Locale.ROOT, "%.1f MiB/s", bytes / MIB_D * 1000 / elapsed) to "average")
             StatRow("$big" to "too large", "$failures" to "failed")
-            if (unsure > 0) Text("$unsure unconfirmed. Checking again won’t upload them twice.",
+            if (unsure > 0) Text("$unsure unconfirmed. Checking again won't upload them twice.",
                 Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-            if (unverified > 0) Text("Kept $unverified on this device. Couldn’t verify the originals in Are.na.", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            if (unverified > 0) Text("Kept $unverified on this device. Couldn't verify the originals in Are.na.", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         }
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if ((retryable > 0 || unsure > 0) && !deleting) TextButton(retry, Modifier.fillMaxWidth()) {

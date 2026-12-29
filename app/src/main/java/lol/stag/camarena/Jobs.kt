@@ -6,7 +6,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -26,6 +25,7 @@ import org.json.JSONObject
 internal enum class Status { QUEUED, BIG, FAILED, SENT, UNKNOWN }
 internal data class Entry(val media: Media, val status: Status, val block: Long = 0, val creating: Boolean = false, val removed: Boolean = false, val marker: String = "", val verified: Boolean = false)
 internal data class Batch(val account: Long, val channel: Channel, val started: Long, val elapsed: Long = 0, val running: Boolean = false)
+internal data class Unconfirmed(val channel: Long, val marker: String)
 internal data class Removal(val batch: Long, val permanent: Boolean, val total: Int, val done: Int, val skipped: Int, val inflight: Boolean)
 internal data class Transfer(val id: Long = -1, val bytes: Long = 0, val speed: Double = 0.0, val waiting: Boolean = false, val finishing: Boolean = false)
 
@@ -102,9 +102,6 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         db.execSQL("UPDATE queue SET status='QUEUED' WHERE status IN ('FAILED','UNKNOWN') AND removed=0")
         db.execSQL("UPDATE batch SET running=1")
     }
-    private fun mark(id: Long, column: String, value: String) {
-        writableDatabase.update("queue", ContentValues().apply { put(column, value) }, "id=?", arrayOf("$id"))
-    }
     fun creating(account: Long, channel: Long, media: Media, marker: String) = tx {
         it.execSQL("INSERT INTO ambiguity VALUES (?,?,?,?)", arrayOf<Any>(account, media.path, channel, marker))
         it.execSQL("UPDATE queue SET creating=1, marker=? WHERE id=?", arrayOf<Any>(marker, media.id))
@@ -125,7 +122,17 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         it.execSQL("INSERT OR IGNORE INTO uploads VALUES (?, ?)", arrayOf<Any>(account, media.path))
         it.execSQL("UPDATE queue SET status='SENT', verified=? WHERE id=?", arrayOf<Any>(if (verified) 1 else 0, media.id))
     }
-    fun deleted(ids: List<Long>) = tx { db -> ids.forEach { db.execSQL("UPDATE queue SET removed=1 WHERE id=?", arrayOf(it)) } }
+    fun unconfirmed(account: Long, path: String): Unconfirmed? = readableDatabase.rawQuery(
+        "SELECT channel, marker FROM ambiguity WHERE account=? AND path=?", arrayOf("$account", path)).use { c ->
+        if (c.moveToFirst()) Unconfirmed(c.getLong(0), c.getString(1)) else null
+    }
+    fun recovered(account: Long, media: Media, record: Unconfirmed) = tx { db ->
+        if (db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=? AND marker=?", "$account", media.path, record.marker) == 1) {
+            db.execSQL("DELETE FROM ambiguity WHERE account=? AND path=?", arrayOf<Any>(account, media.path))
+            db.execSQL("INSERT OR IGNORE INTO uploads VALUES (?, ?)", arrayOf<Any>(account, media.path))
+            db.execSQL("UPDATE queue SET creating=0, status='SENT' WHERE marker=?", arrayOf(record.marker))
+        }
+    }
     fun finish(elapsed: Long) { writableDatabase.execSQL("UPDATE batch SET running=0, elapsed=elapsed+?", arrayOf(elapsed)) }
     fun batch(): Batch? = readableDatabase.rawQuery("SELECT * FROM batch", null).use { c ->
         if (!c.moveToFirst()) null else Batch(c.getLong(0), Channel.restore(JSONObject(c.getString(1))), c.getLong(2), c.getLong(3), c.getInt(4) != 0)

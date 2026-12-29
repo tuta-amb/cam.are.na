@@ -129,10 +129,10 @@ internal class MainActivity : ComponentActivity() {
                     try {
                         val pending = if (operation.permanent) MediaStore.createDeleteRequest(contentResolver, uris)
                             else MediaStore.createTrashRequest(contentResolver, uris, true)
-                        withContext(NonCancellable + Dispatchers.IO) {
-                            app.db.launchRemoval(operation.batch, valid.map { it.id }, (candidates - valid.toSet()).map { it.id })
+                        withContext(NonCancellable) {
+                            withContext(Dispatchers.IO) { app.db.launchRemoval(operation.batch, valid.map { it.id }, (candidates - valid.toSet()).map { it.id }) }
+                            remove.launch(IntentSenderRequest.Builder(pending.intentSender).build())
                         }
-                        remove.launch(IntentSenderRequest.Builder(pending.intentSender).build())
                         removal = operation.copy(inflight = true)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
@@ -230,7 +230,10 @@ internal class MainActivity : ComponentActivity() {
                             else { startTarget = it; sheet = if (location) "start" else "location" }
                         }
                         else -> Gallery(library, libraryReady, permission, { mediaPermission.launch(permissions) }, album,
-                            { album = it }, selected, { selected = it }, uploaded, showUploaded, { showUploaded = it; if (!it) selected = selected - library.filter { m -> m.path in uploaded }.map { m -> m.id }.toSet() },
+                            { album = it }, selected, { selected = it }, uploaded, showUploaded, { visible ->
+                                if (!visible && library.any { it.path in uploaded && it.id in selected }) fault = "Deselect uploaded files before hiding them"
+                                else showUploaded = visible
+                            },
                             { sheet = it }, current != null, { jobView = true }, { pick = true })
                     }
                 }
@@ -271,7 +274,21 @@ internal class MainActivity : ComponentActivity() {
                                             selected = items.map { it.id }.toSet()
                                             fault = "Some files are missing, changed, or hidden. Review the selection."
                                         }
-                                        blocked > 0 -> fault = "$blocked selected files have unconfirmed uploads. Check the previous results."
+                                        blocked > 0 -> {
+                                            val found = withContext(Dispatchers.IO) {
+                                                items.filter { it.path in ambiguous }.take(3).count { media ->
+                                                    val record = app.db.unconfirmed(account.id, media.path) ?: return@count false
+                                                    val block = app.arena.findUpload(record.channel, account.id, record.marker) {} ?: return@count false
+                                                    if (block.state != "available" || !app.arena.connected(block.id, record.channel) {}) return@count false
+                                                    val original = { checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(media.uri)))) }
+                                                    if (!app.arena.sameOriginal(block, media.bytes, original) || !matchesMedia(contentResolver, media)) return@count false
+                                                    app.db.recovered(account.id, media, record)
+                                                    true
+                                                }
+                                            }
+                                            app.changed()
+                                            fault = if (found > 0) "Found $found earlier uploads. Review the selection." else "Earlier uploads could not be verified. Nothing uploaded."
+                                        }
                                         else -> {
                                             withContext(Dispatchers.IO) { app.db.newBatch(account.id, target, items); app.recent(account.id, target) }
                                             pick = false; jobView = true; selected = emptySet(); app.changed()
@@ -279,7 +296,7 @@ internal class MainActivity : ComponentActivity() {
                                             if (Build.VERSION.SDK_INT >= 33 && !allowed(Manifest.permission.POST_NOTIFICATIONS)) notifyPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                                         }
                                     }
-                                } catch (e: Exception) { if (e is CancellationException) throw e; fault = "Couldn't start upload. Check the previous batch." }
+                                } catch (e: Exception) { if (e is CancellationException) throw e; if (e is HttpError && e.status == 401) app.uploadIssue.value = 401 else fault = "Couldn't start upload. Check the previous batch." }
                                 finally { starting = false }
                             }
                         }) { Text("Upload") }

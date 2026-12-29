@@ -213,10 +213,11 @@ internal class Arena(private val auth: Auth) {
                 if (reply.budget.remaining == 0) pause(reply.budget.bucket?.takeIf { it in buckets } ?: buckets.first(), now() + (waitForReset(reply.budget) ?: 1000))
                 return@withLock reply.body
             } catch (e: HttpError) {
-                if (e.status != 429 || tries >= 3) throw e
+                if (e.status != 429) throw e
                 val ms = e.retryAfter?.coerceIn(1, 3600)?.times(1000) ?: waitForReset(e.budget) ?: ((2L shl tries) * 1000)
                 pause(e.budget?.bucket?.takeIf { it in buckets } ?: buckets.first(), now() + ms.coerceAtLeast(1000))
                 if (write) writeTimes.removeLast()
+                if (tries >= 3) throw e
                 tries++
             }
         }
@@ -278,7 +279,8 @@ internal class Arena(private val auth: Auth) {
     private suspend fun find(path: String, maxPages: Int, wait: (Long) -> Unit, match: (JSONObject) -> Boolean): JSONObject? {
         for (page in 1..maxPages) {
             if (page > 1) delay(300)
-            val o = request("$path?per=100&page=$page", onWait = wait)
+            val separator = if ('?' in path) "&" else "?"
+            val o = request("$path${separator}per=100&page=$page", onWait = wait)
             val data = o.getJSONArray("data")
             for (i in 0 until data.length()) data.getJSONObject(i).let { if (match(it)) return it }
             if ((o.optJSONObject("meta")?.optInt("next_page") ?: 0) <= page) break
@@ -287,7 +289,7 @@ internal class Arena(private val auth: Auth) {
     }
     suspend fun findUpload(channel: Long, owner: Long, marker: String, wait: (Long) -> Unit): Block? {
         if (BuildConfig.DEMO || marker.isBlank()) return null
-        return find("/channels/$channel/contents", 3, wait) {
+        return find("/channels/$channel/contents?sort=created_at_desc&user_id=$owner", 3, wait) {
             it.optJSONObject("metadata")?.optString("cam_upload_id") == marker && it.optJSONObject("user")?.optLong("id") == owner
         }?.let { block(it.getLong("id"), wait) }
     }

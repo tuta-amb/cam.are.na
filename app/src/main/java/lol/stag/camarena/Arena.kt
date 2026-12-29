@@ -178,12 +178,14 @@ internal data class Ticket(val url: String, val key: String, val mime: String) {
 internal data class Block(val id: Long, val state: String, val type: String, val original: String? = null, val hasCover: Boolean = false, val description: String? = null)
 internal fun parseBlock(o: JSONObject): Block {
     val type = o.getString("type")
+    val image = o.optJSONObject("image")
     val original = when (type) {
-        "Image" -> o.optJSONObject("image")?.stringOrNull("src")
+        "Image" -> image?.stringOrNull("src")
         "Attachment" -> o.optJSONObject("attachment")?.stringOrNull("url")
         else -> null
     }
-    return Block(o.getLong("id"), o.getString("state"), type, original, o.optJSONObject("image")?.stringOrNull("src") != null, o.optJSONObject("description")?.stringOrNull("markdown"))
+    val hasCover = image?.stringOrNull("src") != null || image?.optJSONObject("medium")?.stringOrNull("src") != null
+    return Block(o.getLong("id"), o.getString("state"), type, original, hasCover, o.optJSONObject("description")?.stringOrNull("markdown"))
 }
 
 internal class Arena(private val auth: Auth, private val previewCache: File) {
@@ -367,11 +369,17 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
                 if (status != 200) return@withContext false
                 val length = c.contentLengthLong
                 if (wrapped != null && block.type == "Attachment") {
-                    if (!block.hasCover || length > size + EPUB_OVERHEAD_LIMIT) return@withContext false
+                    if (!block.hasCover || size <= 0 || length > size + EPUB_OVERHEAD_LIMIT) return@withContext false
                     val file = File.createTempFile("cam-check-", ".epub", previewCache)
                     try {
-                        val complete = c.inputStream.buffered().use { copyBounded(it, file, size + EPUB_OVERHEAD_LIMIT) }
-                        complete && epubOriginalMatches(file, wrapped, size, local, progress)
+                        val complete = c.inputStream.buffered().use { remote ->
+                            copyBounded(remote, file, size + EPUB_OVERHEAD_LIMIT) { n ->
+                                progress((n - wrapped.payloadOffset).coerceIn(0L, size - 1))
+                            }
+                        }
+                        val matches = complete && epubOriginalMatches(file, wrapped, size, local)
+                        if (matches) progress(size)
+                        matches
                     } finally { file.delete() }
                 } else {
                     // Old in-progress batches may still have a native Are.na image. It is safe only if exact.

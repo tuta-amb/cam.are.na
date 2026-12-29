@@ -454,8 +454,10 @@ internal class UploadService : Service() {
                                 result
                             }
                         }
+                        val kind = m.wrapped
+                        fun awaitingCover() = kind != null && state.state == "available" && state.type == "Attachment" && !state.hasCover
                         var polls = 0
-                        while (state.state == "processing" && polls < 10) {
+                        while ((state.state == "processing" || awaitingCover()) && polls < 10) {
                             delay((1L shl polls++).coerceAtMost(15) * 1000)
                             state = app.arena.block(state.id, wait)
                         }
@@ -463,13 +465,12 @@ internal class UploadService : Service() {
                             app.db.terminal(m.id)
                             return@launch
                         }
-                        check(state.state == "available")
+                        check(state.state == "available" && !awaitingCover())
                         check(app.arena.connected(state.id, batch.channel.id, wait))
                         show(Transfer(m.id, checking = true))
                         val verified = matchesMedia(this@UploadService, m) && app.arena.sameOriginal(state, m.bytes, original, wrapped = m.wrapped) {
                             show(Transfer(m.id, it, checking = true))
                         } && matchesMedia(this@UploadService, m)
-                        val kind = m.wrapped
                         if (verified && kind != null) app.arena.addOriginalDownload(state, kind, m.name, m.bytes, wait)
                         app.db.success(batch.account, m, verified)
                         val finished = done.incrementAndGet()

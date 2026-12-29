@@ -155,7 +155,7 @@ private fun hasStoredHeader(file: File, kind: WrappedImage, size: Long, crc: Lon
     entry(kind.payload, size, crc) && zip.filePointer == kind.payloadOffset && zip.length() >= kind.payloadOffset + size
 }
 
-internal suspend fun copyBounded(source: InputStream, file: File, limit: Long): Boolean {
+internal suspend fun copyBounded(source: InputStream, file: File, limit: Long, progress: (Long) -> Unit = {}): Boolean {
     val buf = ByteArray(65_536)
     var left = limit
     file.outputStream().buffered().use { out ->
@@ -165,6 +165,7 @@ internal suspend fun copyBounded(source: InputStream, file: File, limit: Long): 
             if (n == -1) return true
             if (n == 0) return false
             out.write(buf, 0, n); left -= n
+            progress(limit - left)
         }
     }
     return source.read() == -1

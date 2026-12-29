@@ -184,6 +184,7 @@ internal fun parseBlock(o: JSONObject): Block {
 }
 
 internal class Arena(private val auth: Auth, private val previewCache: File) {
+    private val previewUnavailable = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
     private val readGate = Mutex()
     private val writeGate = Mutex()
     private val blocked = mutableMapOf<String, Long>()
@@ -290,7 +291,11 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
     }
     suspend fun create(item: Media, channel: Channel, source: String, marker: String, onWait: (Long) -> Unit,
         beforePost: () -> Unit, refused: () -> Unit): Block =
-        if (BuildConfig.DEMO) { beforePost(); Block(item.id, "available", if (item.video) "Attachment" else "Image") } else parseBlock(request("/blocks", JSONObject()
+        if (BuildConfig.DEMO) {
+            beforePost()
+            if (item.name == "PXL_20261209_170208114.jpg") previewUnavailable.add(item.id)
+            Block(item.id, "available", if (item.video) "Attachment" else "Image")
+        } else parseBlock(request("/blocks", JSONObject()
         .put("value", source).put("title", item.title).put("description", item.description())
         .put("metadata", JSONObject().put("relative_path", item.path).put("cam_upload_id", marker))
         .put("channels", JSONArray().put(JSONObject().put("id", channel.id))), onWait, beforePost = beforePost, refused = refused))
@@ -318,7 +323,8 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
         find("/blocks/$block/connections", 3, wait) { it.optLong("id") == channel } != null
     suspend fun sameOriginal(block: Block, size: Long, local: () -> InputStream, strictNetwork: Boolean = false, onProgress: (Long) -> Unit = {}): Boolean = withContext(Dispatchers.IO) {
         if (BuildConfig.DEMO) {
-            delay(2400)
+            if (previewUnavailable.remove(block.id)) return@withContext false
+            delay(2600)
             val stored = File(previewCache, "cam-fixture-${block.id}")
             return@withContext stored.isFile && stored.inputStream().use { remote ->
                 local().use { source -> originalsMatch(source, remote, size, onProgress) }

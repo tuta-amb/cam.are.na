@@ -12,7 +12,14 @@
 <a id="open" href="cam.are.na://oauth">Open cam.are.na</a>
 <script>
   // Hands the authorization code back to the app. The app holds the PKCE verifier, so the code alone is useless.
-  const target = 'cam.are.na://oauth' + location.search;
+  const query = new URLSearchParams(location.search);
+  const payload = new URLSearchParams();
+  for (const name of ['code','state','error']) {
+    const values = query.getAll(name);
+    if (values.length === 1) payload.set(name, values[0]);
+  }
+  const target = 'cam.are.na://oauth?' + payload;
+  history.replaceState(null, '', location.pathname);
   document.getElementById('open').href = target;
   location.replace(target);
 </script>

@@ -66,14 +66,20 @@ internal class Auth(context: Context) {
             .appendQueryParameter("state", state).appendQueryParameter("code_challenge", challenge)
             .appendQueryParameter("code_challenge_method", "S256").build()
     }
+    @Synchronized private fun consumeState(state: String, verifier: String): Boolean {
+        if (preferences.getString("state", null) != state || preferences.getString("verifier", null) != verifier) return false
+        return preferences.edit().remove("state").remove("verifier").remove("started").commit()
+    }
     suspend fun finish(uri: Uri) = withContext(Dispatchers.IO) {
-        if (uri.scheme != "cam.are.na" || uri.encodedAuthority != "oauth" || !uri.path.isNullOrEmpty()) return@withContext false
+        val web = uri.scheme == "https" && uri.encodedAuthority == "tuta-amb.github.io" && uri.encodedPath == "/cam.are.na/oauth-callback"
+        val fallback = uri.scheme == "cam.are.na" && uri.encodedAuthority == "oauth" && uri.path.isNullOrEmpty()
+        if ((!web && !fallback) || uri.isOpaque || uri.fragment != null) return@withContext false
         val state = preferences.getString("state", null) ?: return@withContext false
         val expectedAge = System.currentTimeMillis() - preferences.getLong("started", 0)
         if (state != uri.getQueryParameters("state").singleOrNull() || expectedAge !in 0..600_000) return@withContext false
         val verifier = preferences.getString("verifier", null) ?: return@withContext false
         val code = uri.getQueryParameters("code").singleOrNull()?.takeIf { it.length in 1..2048 }
-        check(preferences.edit().remove("state").remove("verifier").remove("started").commit())
+        if (!consumeState(state, verifier)) return@withContext false
         if (code == null) throw IOException("Sign-in was canceled")
         val form = mapOf("grant_type" to "authorization_code", "client_id" to CLIENT, "code" to code,
             "redirect_uri" to REDIRECT, "code_verifier" to verifier).entries.joinToString("&") { "${it.key}=${it.value.encoded()}" }

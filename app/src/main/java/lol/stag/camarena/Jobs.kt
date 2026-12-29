@@ -45,9 +45,9 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
     }
     fun newBatch(account: Long, channel: Channel, items: List<Media>) = tx { db ->
         db.delete("batch", null, null); db.delete("queue", null, null)
-        db.execSQL("INSERT INTO batch VALUES (?, ?, ?, 0, 1)", arrayOf(account, channel.json().toString(), System.currentTimeMillis()))
+        db.execSQL("INSERT INTO batch VALUES (?, ?, ?, 0, 1)", arrayOf<Any>(account, channel.json().toString(), System.currentTimeMillis()))
         for (m in items.distinctBy { it.id }) db.execSQL("INSERT INTO queue (id, uri, folder, name, mime, bytes, taken, modified, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            arrayOf(m.id, m.uri, m.directory, m.name, m.mime, m.bytes, m.taken, m.modified, if (m.tooLarge) Status.BIG.name else Status.QUEUED.name))
+            arrayOf<Any>(m.id, m.uri, m.directory, m.name, m.mime, m.bytes, m.taken, m.modified, if (m.tooLarge) Status.BIG.name else Status.QUEUED.name))
     }
     fun retry() = tx { db ->
         db.execSQL("UPDATE queue SET status='QUEUED' WHERE status='FAILED' AND removed=0")
@@ -59,10 +59,10 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
     fun creating(id: Long) = mark(id, "creating", "1")
     fun received(id: Long, block: Long) = tx { it.execSQL("UPDATE queue SET creating=0, block=? WHERE id=?", arrayOf(block, id)) }
     fun failed(id: Long, uncertain: Boolean = false) = tx {
-        it.execSQL("UPDATE queue SET creating=0, status=? WHERE id=?", arrayOf(if (uncertain) Status.UNKNOWN.name else Status.FAILED.name, id))
+        it.execSQL("UPDATE queue SET creating=0, status=? WHERE id=?", arrayOf<Any>(if (uncertain) Status.UNKNOWN.name else Status.FAILED.name, id))
     }
     fun success(account: Long, media: Media) = tx {
-        it.execSQL("INSERT OR IGNORE INTO uploads VALUES (?, ?)", arrayOf(account, media.path))
+        it.execSQL("INSERT OR IGNORE INTO uploads VALUES (?, ?)", arrayOf<Any>(account, media.path))
         it.execSQL("UPDATE queue SET status='SENT' WHERE id=?", arrayOf(media.id))
     }
     fun deleted(ids: List<Long>) = tx { db -> ids.forEach { db.execSQL("UPDATE queue SET removed=1 WHERE id=?", arrayOf(it)) } }

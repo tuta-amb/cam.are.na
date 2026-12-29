@@ -208,7 +208,9 @@ jobs:
         if: always()
         with:
           name: emulator-screens-${{ matrix.half }}
-          path: screens/*.png
+          path: |
+            screens/*.png
+            screens/converted/*.mp4
           # A re-run must replace the failed attempt's captures, not sit beside them.
           overwrite: true
   release:

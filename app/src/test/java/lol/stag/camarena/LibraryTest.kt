@@ -31,6 +31,16 @@ class LibraryTest {
         assertEquals("??", stackMedia(listOf(media(root+"FUTURE_MODE.jpg"))).single().editions.single().label)
         assertEquals(listOf("COVER", "BOOST"), stackMedia(listOf(media(root+"VB-02.MAIN.mp4", 2), media(root+"VB-01.COVER.mp4"))).single().editions.map { it.label })
     }
+    @Test fun pixelCameraFamilies() {
+        val root = "PXL_20261229_081000100."
+        assertEquals("TOP SHOT", stackMedia(listOf(media(root + "TS-000.jpg"))).single().editions.single().label)
+        assertEquals("TOP SHOT", stackMedia(listOf(media(root + "TS.mp4"))).single().editions.single().label)
+        assertEquals("TIME LAPSE", stackMedia(listOf(media(root + "TIMELAPSE.mp4"))).single().editions.single().label)
+        assertEquals("VIDEO NIGHT", stackMedia(listOf(media(root + "NS-02.MAIN.mp4"))).single().editions.single().label)
+        assertEquals("EC", stackMedia(listOf(media(root + "EC-02.MAIN.mp4"))).single().editions.single().label)
+        assertEquals(2, stackMedia(listOf(media(root + "TS-000.jpg"), media(root + "TS-001.jpg", 2))).single().editions.size)
+        assertEquals(2, stackMedia(listOf(media(root + "PANO.jpg"), media(root + "NEW_UNKNOWN_MODE.jpg", 2))).size)
+    }
     @Test fun rangesOnlyAdd() {
         val s = (1..5).map { Stack(listOf(Edition(media("$it.jpg", it.toLong()), null))) }
         val selected = setOf(5L) + addRange(s, 2, 0) + addRange(s, 1, 3)

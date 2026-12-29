@@ -33,17 +33,19 @@ internal data class Stack(val editions: List<Edition>) {
     val key get() = cover.id
 }
 
-private val pixels = Regex("^(PXL_[0-9]{8}_[0-9]{6,9}|(?:IMG|MVIMG)_[0-9]{8}_[0-9]{6,9})([._~].*)?$", RegexOption.IGNORE_CASE)
+private val pixels = Regex("^(PXL_[0-9]{8}_[0-9]{6,9}|(?:IMG|MVIMG|VID|PANO)_[0-9]{8}_[0-9]{6}(?:[0-9]{3}|_[0-9]{3})?)([._~].*)?$", RegexOption.IGNORE_CASE)
 private val burst = Regex("BURST[_-]?0*([0-9]+)")
 private val modes = listOf("ACTION_PAN" to "ACTION PAN", "LONG_EXPOSURE" to "LONG EXP", "MACRO_FOCUS" to "MACRO",
     "PORTRAIT" to "PORTRAIT", "PHOTOSPHERE" to "SPHERE", "PANO" to "PANO", "NIGHT" to "NIGHT",
     "SLOW_MOTION" to "SLOW MO", "SLOMO" to "SLOW MO", "CINEMATIC" to "CINEMATIC", "ADD_ME" to "ADD ME",
-    "MOTION" to "MOTION", "MP" to "MOTION", "TIMELAPSE" to "TIME LAPSE", "TS" to "TIME LAPSE", "VB" to "BOOST")
+    "VIDEO_NIGHT_SIGHT" to "VIDEO NIGHT", "NS" to "VIDEO NIGHT", "EC" to "EC",
+    "MOTION" to "MOTION", "MP" to "MOTION", "TIMELAPSE" to "TIME LAPSE", "TS" to "TOP SHOT", "VB" to "BOOST")
 private fun word(value: String) = Regex("(?:^|[^A-Z])$value(?:[^A-Z]|$)")
 private val knownModes = modes.map { (mode, label) -> word(mode) to label }
 private val covers = word("COVER")
 private val originals = word("ORIGINA[L]?")
 private val edits = word("EDIT(?:ED)?")
+private val family = Regex("(?:^|[._])(?:TS-[0-9]{3}|RAW(?:$|[.-])|(?:VB|NS|EC)-[0-9]{2})(?:$|[.-])?")
 
 internal fun stackMedia(media: List<Media>): List<Stack> = media.groupBy { item ->
     val prefix = pixels.matchEntire(item.title)?.groupValues?.get(1)?.uppercase(Locale.ROOT)
@@ -61,11 +63,13 @@ internal fun stackMedia(media: List<Media>): List<Stack> = media.groupBy { item 
             suffix.contains('~') || edits.containsMatchIn(suffix) -> "EDIT"
             burst.containsMatchIn(suffix) -> burst.find(suffix)?.groupValues?.get(1)
             item.name.startsWith("MVIMG_", true) -> "MOTION"
+            item.name.startsWith("PANO_", true) -> "PANO"
             else -> knownModes.firstOrNull { it.first.containsMatchIn(suffix) }?.second ?: if (suffix.isNotBlank()) "??" else null
         }
         Edition(item, label, isCover)
     }.sortedWith(compareByDescending<Edition> { it.cover }.thenBy { it.media.isRaw }.thenBy { it.label == "EDIT" }.thenBy { it.media.name })
-    val knownPair = editions.any { it.cover || it.label == "RAW" || it.label == "OG" || it.label == "EDIT" || it.label?.toIntOrNull() != null }
+    val knownPair = editions.any { it.cover || it.label == "RAW" || it.label == "OG" || it.label == "EDIT" || it.label?.toIntOrNull() != null ||
+        family.containsMatchIn(pixels.matchEntire(it.media.title)?.groupValues?.get(2).orEmpty().uppercase(Locale.ROOT)) }
     if (knownPair) listOf(Stack(editions)) else editions.map { Stack(listOf(it)) }
 }.sortedWith(compareByDescending<Stack> { it.cover.taken }.thenByDescending { it.key })
 

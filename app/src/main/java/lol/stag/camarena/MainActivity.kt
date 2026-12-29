@@ -35,8 +35,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
+
+private data class InterruptedRemoval(val operation: Removal, val completed: List<Long>, val remaining: List<Entry>)
+private data class RetryReview(val owner: Long, val items: List<RetryCandidate>)
 
 private data class ImportedHistory(val owner: Long, val source: String, val paths: Set<String>)
 
@@ -96,6 +100,12 @@ internal class MainActivity : ComponentActivity() {
         var starting by remember { mutableStateOf(false) }
         var delete by remember { mutableStateOf<DeletePlan?>(null) }
         var removal by remember { mutableStateOf<Removal?>(null) }
+        var interrupted by remember { mutableStateOf<InterruptedRemoval?>(null) }
+        var removalRequest by rememberSaveable { mutableStateOf<String?>(null) }
+        var verifyInProgress by remember { mutableStateOf(false) }
+        val verifyProgress = remember { MutableStateFlow<Pair<Media, Transfer>?>(null) }
+        val verifyCard by verifyProgress.collectAsState()
+        var retryReview by remember { mutableStateOf<RetryReview?>(null) }
         var historyOwner by rememberSaveable { mutableStateOf<Long?>(null) }
         var importUri by rememberSaveable { mutableStateOf<String?>(null) }
         var exportUri by rememberSaveable { mutableStateOf<String?>(null) }
@@ -150,24 +160,45 @@ internal class MainActivity : ComponentActivity() {
         val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { location = it }
         val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
         val remove = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-            app.background.launch {
+            val request = removalRequest
+            removalRequest = null
+            if (request != null) app.background.launch {
                 withContext(Dispatchers.IO) {
-                    val state = app.db.removal()?.takeIf { it.inflight } ?: return@withContext
+                    val state = app.db.removal()?.takeIf { it.inflight && it.request == request } ?: return@withContext
                     if (result.resultCode == Activity.RESULT_OK) {
                         val chunk = app.db.removeChunk(true)
-                        app.db.concludeChunk(state.batch, chunk.map { it.media.id })
-                    } else app.db.finishRemoval(state.batch)
+                        app.db.concludeChunk(state.batch, chunk.map { it.media.id }, request)
+                    } else app.db.recoverRemoval(state.batch, request, emptyList(), keepPending = false)
                 }
-                app.changed()
+                if (result.resultCode != Activity.RESULT_OK) app.removalGrant = null
+                scan++; app.changed()
             }
         }
-        LaunchedEffect(updated, profile?.id, batch?.started) {
+        LaunchedEffect(updated, profile?.id, batch?.started, resumed) {
             val operation = withContext(Dispatchers.IO) { app.db.removal() }
             removal = operation
-            if (operation == null || operation.inflight || profile == null || batch?.started != operation.batch) return@LaunchedEffect
+            if (operation == null) { interrupted = null; return@LaunchedEffect }
+            if (profile == null || batch?.started != operation.batch || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+            if (operation.inflight || app.removalGrant != operation.batch) {
+                // Android delivers any saved Activity Result before a resumed screen settles.
+                delay(650)
+                if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+                interrupted = withContext(Dispatchers.IO) {
+                    val state = app.db.removal()?.takeIf { it == operation } ?: return@withContext null
+                    val completed = app.db.removeChunk(true).filter {
+                        val local = removalState(this@MainActivity, it.media)
+                        local == LocalRemovalState.GONE || (!state.permanent && local == LocalRemovalState.TRASHED)
+                    }.map { it.media.id }
+                    val remaining = app.db.pendingRemoval().filter { it.media.id !in completed && matchesMedia(this@MainActivity, it.media) }
+                    InterruptedRemoval(state, completed, remaining)
+                }
+                return@LaunchedEffect
+            }
+            interrupted = null
             val candidates = withContext(Dispatchers.IO) { app.db.removeChunk(false).map { it.media } }
             if (candidates.isEmpty()) {
                 withContext(Dispatchers.IO) { app.db.finishRemoval(operation.batch) }
+                app.removalGrant = null
                 scan++
                 fault = (if (operation.permanent) "Deleted ${operation.done}" else "Moved ${operation.done} to trash") +
                     if (operation.skipped > 0) ". ${operation.skipped} missing or changed." else ""
@@ -178,17 +209,22 @@ internal class MainActivity : ComponentActivity() {
                     withContext(Dispatchers.IO) { app.db.launchRemoval(operation.batch, emptyList(), candidates.map { it.id }) }
                     app.changed()
                 } else {
-                    val uris = valid.map { Uri.parse(it.uri) }
                     try {
+                        if (!lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
+                        val uris = valid.map { Uri.parse(it.uri) }
                         val pending = if (operation.permanent) MediaStore.createDeleteRequest(contentResolver, uris)
                             else MediaStore.createTrashRequest(contentResolver, uris, true)
+                        val request = java.util.UUID.randomUUID().toString()
                         withContext(NonCancellable) {
-                            withContext(Dispatchers.IO) { app.db.launchRemoval(operation.batch, valid.map { it.id }, (candidates - valid.toSet()).map { it.id }) }
-                            remove.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+                            withContext(Dispatchers.IO) { app.db.launchRemoval(operation.batch, valid.map { it.id }, (candidates - valid.toSet()).map { it.id }, request) }
+                            removalRequest = request
+                            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) remove.launch(IntentSenderRequest.Builder(pending.intentSender).build())
                         }
-                        removal = operation.copy(inflight = true)
+                        removal = operation.copy(inflight = true, request = request)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
+                        app.removalGrant = null
+                        removalRequest = null
                         withContext(Dispatchers.IO) { app.db.finishRemoval(operation.batch) }
                         fault = "Couldn't remove these files"; app.changed()
                     }
@@ -246,6 +282,21 @@ internal class MainActivity : ComponentActivity() {
             ambiguous = snapshot.first
             batch = state.first; entries = if (batch != null) state.second else emptyList(); uploaded = state.third
         }
+        suspend fun checkForUploads(owner: Long, items: List<Media>, current: Batch? = null) {
+            verifyInProgress = true
+            try {
+                val result = app.checkFiles(owner, items, current) { media, bytes ->
+                    verifyProgress.value = media?.let { it to Transfer(it.id, bytes, waiting = bytes == 0L, checking = true) }
+                }
+                if (profile?.id != owner) return
+                if (result.retryable.isNotEmpty()) retryReview = RetryReview(owner, result.retryable)
+                else if (result.unable) fault = "Couldn't verify some files"
+                else if (current == null) fault = if (result.found > 0) "Found ${result.found} earlier uploads. Review the selection." else "No uploads started"
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (e is HttpError && e.status == 401) app.uploadIssue.value = 401 else fault = "Couldn't verify files"
+            } finally { verifyInProgress = false; verifyProgress.value = null; app.changed() }
+        }
         val snackbar = remember { SnackbarHostState() }
         LaunchedEffect(fault) { fault?.let { snackbar.showSnackbar(it); fault = null } }
         val dark = when (theme) { 1 -> false; 2 -> true; else -> isSystemInDarkTheme() }
@@ -276,6 +327,11 @@ internal class MainActivity : ComponentActivity() {
                                     app.changed()
                                     runCatching { startForegroundService(Intent(this@MainActivity, UploadService::class.java)) }.onFailure { fault = "Couldn't start upload" }
                                     starting = false
+                                }
+                            }, verifying = verifyInProgress, verifyCard = verifyCard, verify = {
+                                if (!location) sheet = "location"
+                                else if (!verifyInProgress && !starting) scope.launch {
+                                    checkForUploads(account.id, entries.filter { it.needsCheck }.map { it.media }, current)
                                 }
                             }, trash = { forever ->
                                 delete = DeletePlan(forever, entries.filter { it.status == Status.SENT && it.verified && !it.removed },
@@ -336,6 +392,11 @@ internal class MainActivity : ComponentActivity() {
                     title = { Text("Upload to ${target.title}?") }, text = {
                         Column {
                             Text("${selected.size} selected")
+                            val picked = library.filter { it.id in selected }
+                            val oversized = picked.count { it.tooLarge }
+                            val repeat = picked.count { !it.tooLarge && it.path in uploaded }
+                            if (oversized > 0) SelectionWarning("$oversized too large · Will be skipped", true)
+                            if (repeat > 0) SelectionWarning("$repeat already uploaded · Will upload again", false)
                             if (target.visibility != "private") Text("Others may see these files, including GPS if present.")
                             if (current != null && entries.any { it.status in setOf(Status.FAILED, Status.UNKNOWN) && !it.removed }) Text("Replaces previous batch results")
                         }
@@ -355,20 +416,7 @@ internal class MainActivity : ComponentActivity() {
                                             selected = items.map { it.id }.toSet()
                                             fault = "Some files are missing, changed, or hidden. Review the selection."
                                         }
-                                        blocked > 0 -> {
-                                            val found = withContext(Dispatchers.IO) {
-                                                items.filter { !it.tooLarge && it.path in ambiguous }.take(3).count { media ->
-                                                    val record = app.db.unconfirmed(account.id, media.path) ?: return@count false
-                                                    val block = app.arena.findUpload(record.channel, account.id, record.marker) {} ?: return@count false
-                                                    if (block.state != "available" || !app.arena.connected(block.id, record.channel) {}) return@count false
-                                                    val original = { checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(media.uri)))) }
-                                                    val verified = app.arena.sameOriginal(block, media.bytes, original) && matchesMedia(this@MainActivity, media)
-                                                    app.db.recovered(account.id, media, record, block.id, verified)
-                                                }
-                                            }
-                                            app.changed()
-                                            fault = if (found > 0) "Found $found earlier uploads. Review the selection." else "Earlier uploads unverified. Nothing uploaded."
-                                        }
+                                        blocked > 0 -> checkForUploads(account.id, items.filter { !it.tooLarge && it.path in ambiguous })
                                         else -> {
                                             withContext(Dispatchers.IO) { app.db.newBatch(account.id, target, items); app.recent(account.id, target) }
                                             pick = false; jobView = true; selected = emptySet(); app.changed()
@@ -382,10 +430,46 @@ internal class MainActivity : ComponentActivity() {
                         }) { Text("Upload") }
                     })
             }
+            retryReview?.let { review -> if (account?.id == review.owner) AlertDialog(
+                onDismissRequest = { retryReview = null },
+                title = { Text("Allow another upload?") },
+                text = { Text(if (review.items.size == 1) "Couldn't find the earlier upload. It may still exist, so another upload could create a duplicate."
+                    else "Couldn't find ${review.items.size} earlier uploads. They may still exist, so another upload could create duplicates.") },
+                dismissButton = { TextButton(onClick = { retryReview = null }) { Text("Cancel") } },
+                confirmButton = { TextButton(onClick = {
+                    retryReview = null
+                    scope.launch {
+                        try { withContext(Dispatchers.IO) { app.db.allowRetry(review.owner, review.items) }; app.changed() }
+                        catch (e: Exception) { if (e is CancellationException) throw e; fault = "Couldn't allow retry" }
+                    }
+                }) { Text("Allow retry") } }
+            ) }
+            interrupted?.let { state ->
+                fun recover(review: Boolean) {
+                    scope.launch {
+                        app.removalGrant = null
+                        removalRequest = null
+                        withContext(Dispatchers.IO) { app.db.recoverRemoval(state.operation.batch, state.operation.request, state.completed, keepPending = false) }
+                        interrupted = null
+                        scan++; app.changed()
+                        if (review) delete = DeletePlan(state.operation.permanent,
+                            state.remaining.filter { it.status == Status.SENT && it.verified },
+                            state.remaining.filter { it.status == Status.BIG }, state.remaining.filter { it.status == Status.FAILED })
+                    }
+                }
+                AlertDialog(onDismissRequest = {}, title = { Text("Removal interrupted") },
+                    text = { Text(when (state.remaining.size) {
+                        0 -> "No files ready for removal."
+                        1 -> "1 file still on this device."
+                        else -> "${state.remaining.size} files still on this device."
+                    }) },
+                    dismissButton = { TextButton(onClick = { recover(false) }) { Text("Keep files") } },
+                    confirmButton = { if (state.remaining.isNotEmpty()) TextButton(onClick = { recover(true) }) { Text("Review removal") } })
+            }
             delete?.let { plan -> DeleteDialog(plan, { delete = null }) { list ->
                 delete = null
                 if (current != null && list.isNotEmpty()) scope.launch {
-                    try { withContext(Dispatchers.IO) { app.db.startRemoval(current.started, plan.permanent, list.map { it.id }) }; app.changed() }
+                    try { withContext(Dispatchers.IO) { app.db.startRemoval(current.started, plan.permanent, list.map { it.id }) }; app.removalGrant = current.started; app.changed() }
                     catch (e: Exception) { if (e is CancellationException) throw e; fault = "Couldn't start removal" }
                 }
             } }

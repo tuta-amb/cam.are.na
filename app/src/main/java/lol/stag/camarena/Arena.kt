@@ -316,7 +316,7 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
     }
     suspend fun connected(block: Long, channel: Long, wait: (Long) -> Unit): Boolean = BuildConfig.DEMO ||
         find("/blocks/$block/connections", 3, wait) { it.optLong("id") == channel } != null
-    suspend fun sameOriginal(block: Block, size: Long, local: () -> InputStream, onProgress: (Long) -> Unit = {}): Boolean = withContext(Dispatchers.IO) {
+    suspend fun sameOriginal(block: Block, size: Long, local: () -> InputStream, strictNetwork: Boolean = false, onProgress: (Long) -> Unit = {}): Boolean = withContext(Dispatchers.IO) {
         if (BuildConfig.DEMO) {
             delay(2400)
             val stored = File(previewCache, "cam-fixture-${block.id}")
@@ -335,7 +335,9 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
                 setRequestProperty("Accept-Encoding", "identity")
             }
             try {
-                if (c.responseCode != 200 || (c.contentLengthLong >= 0 && c.contentLengthLong != size)) return@withContext false
+                val status = c.responseCode
+                if (strictNetwork && (status >= 500 || status == 408 || status == 429)) throw IOException("Original unavailable")
+                if (status != 200 || (c.contentLengthLong >= 0 && c.contentLengthLong != size)) return@withContext false
                 c.inputStream.buffered().use { remote -> local().buffered().use { source ->
                     var lastProgress = now() - 200
                     originalsMatch(source, remote, size) { seen ->
@@ -343,7 +345,7 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
                     }
                 } }
             } finally { c.disconnect() }
-        } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; false }
+        } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException || strictNetwork) throw e; false }
     }
 }
 

@@ -119,7 +119,8 @@ private fun duration(ms: Long): String {
 }
 
 @Composable internal fun JobScreen(batch: Batch, entries: List<Entry>, transfer: Transfer, active: Boolean,
-    deleting: Boolean, removed: Int, deleteTotal: Int, back: () -> Unit, open: () -> Unit, retry: () -> Unit, trash: (Boolean) -> Unit) {
+    deleting: Boolean, removed: Int, deleteTotal: Int, back: () -> Unit, open: () -> Unit, retry: () -> Unit,
+    verifying: Boolean, verifyCard: Pair<Media, Transfer>?, verify: () -> Unit, trash: (Boolean) -> Unit) {
     val completed = remember(entries) { entries.filter { it.status == Status.SENT } }
     val left = remember(entries) { entries.filter { it.status == Status.QUEUED } }
     val big = remember(entries) { entries.count { it.status == Status.BIG } }
@@ -159,13 +160,19 @@ private fun duration(ms: Long): String {
             StatRow("${completed.size}" to "uploaded", sizeText(bytes) to "total")
             StatRow(duration(batch.elapsed) to "time", String.format(Locale.ROOT, "%.1f MiB/s", bytes / MIB_D * 1000 / elapsed) to "average")
             StatRow("$big" to "too large", "$failures" to "failed")
-            if (unsure > 0) Text("$unsure unconfirmed. Checking won't re-upload.",
+            if (unsure > 0) Text(if (unsure == 1) "1 upload may not have finished." else "$unsure uploads may not have finished.",
                 Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-            if (unverified > 0) Text("$unverified kept on device. Originals couldn't be verified.", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            if (unverified > 0) Text(if (unverified == 1) "1 uploaded copy couldn't have its content verified." else "$unverified uploaded copies couldn't have their content verified.", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         }
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if ((retryable > 0 || unsure > 0) && !deleting) TextButton(retry, Modifier.fillMaxWidth()) {
-                Glyph(R.drawable.ic_refresh); Spacer(Modifier.width(6.dp)); Text(if (retryable > 0 && unsure > 0) "Retry and check uploads" else if (unsure > 0) "Check $unsure unconfirmed" else "Retry $retryable failed")
+            if (retryable > 0 && !deleting && !verifying) TextButton(retry, Modifier.fillMaxWidth()) {
+                Glyph(R.drawable.ic_refresh); Spacer(Modifier.width(6.dp)); Text("Retry $retryable failed")
+            }
+            val needsCheck = entries.count { it.needsCheck }
+            if (verifying) {
+                if (verifyCard == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else FileCard(verifyCard.first, verifyCard.second)
+            } else if (needsCheck > 0 && !deleting) TextButton(verify, Modifier.fillMaxWidth()) {
+                Text(if (needsCheck == 1) "Verify 1 file was successful" else "Verify $needsCheck files were successful")
             }
             Button(open, Modifier.fillMaxWidth().height(54.dp)) { Glyph(R.drawable.ic_open); Spacer(Modifier.width(8.dp)); Text("Open channel") }
             if (deleting) Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(20.dp)) {
@@ -173,7 +180,7 @@ private fun duration(ms: Long): String {
                     Text("Removing $removed / $deleteTotal")
                     LinearProgressIndicator(progress = { removed.toFloat() / deleteTotal.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
-            } else if (removable) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            } else if (removable && !verifying) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 FilledTonalButton(onClick = { trash(false) }, modifier = Modifier.weight(1f).height(54.dp), shape = RoundedCornerShape(28.dp, 6.dp, 6.dp, 28.dp)) {
                     Glyph(R.drawable.ic_trash); Spacer(Modifier.width(8.dp)); Text(if (trashCount == 0) "Trash from device" else "Trash $trashCount from device")
                 }

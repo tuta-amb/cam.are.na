@@ -22,10 +22,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal enum class Status { QUEUED, BIG, FAILED, SENT, UNKNOWN }
+internal enum class Status { QUEUED, BIG, FAILED, SENT, UNKNOWN, RETRY_ALLOWED }
 internal data class Entry(val media: Media, val status: Status, val block: Long = 0, val creating: Boolean = false, val removed: Boolean = false, val marker: String = "", val verified: Boolean = false)
+internal val Entry.needsCheck get() = !removed && (status == Status.UNKNOWN || (status == Status.SENT && block > 0 && !verified))
 internal data class Batch(val account: Long, val channel: Channel, val started: Long, val elapsed: Long = 0, val running: Boolean = false)
 internal data class Unconfirmed(val channel: Long, val marker: String)
+internal data class RetryCandidate(val media: Media, val record: Unconfirmed)
+internal data class CheckResult(val retryable: List<RetryCandidate>, val unable: Boolean, val found: Int)
 internal data class Removal(val batch: Long, val permanent: Boolean, val total: Int, val done: Int, val skipped: Int, val inflight: Boolean, val request: String = "")
 internal data class Transfer(val id: Long = -1, val bytes: Long = 0, val speed: Double = 0.0, val waiting: Boolean = false, val finishing: Boolean = false, val checking: Boolean = false)
 
@@ -67,6 +70,10 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         check(db.count("SELECT COUNT(*) FROM removal") == 0)
         db.execSQL("INSERT INTO removal (batch, permanent, total, done, skipped) VALUES (?,?,?,0,0)", arrayOf<Any>(batch, if (permanent) 1 else 0, ids.size))
         ids.forEach { db.execSQL("INSERT INTO remove_items (id) VALUES (?)", arrayOf(it)) }
+    }
+    fun pendingRemoval(): List<Entry> = readableDatabase.rawQuery(
+        "SELECT q.* FROM queue q JOIN remove_items r ON q.id=r.id ORDER BY q.id", null).use { c ->
+        buildList { while (c.moveToNext()) add(c.entry()) }
     }
     fun removeChunk(inflight: Boolean): List<Entry> = readableDatabase.rawQuery(
         "SELECT q.* FROM queue q JOIN remove_items r ON q.id=r.id WHERE r.inflight=? ORDER BY q.id LIMIT 1000", arrayOf(if (inflight) "1" else "0")).use { c ->
@@ -133,7 +140,8 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
             arrayOf<Any>(m.id, m.uri, m.directory, m.name, m.mime, m.bytes, m.taken, m.modified, if (m.tooLarge) Status.BIG.name else Status.QUEUED.name, m.generation, m.volumeVersion, m.addedGeneration))
     }
     fun retry() = tx { db ->
-        db.execSQL("UPDATE queue SET status='QUEUED' WHERE status IN ('FAILED','UNKNOWN') AND removed=0")
+        check(db.count("SELECT COUNT(*) FROM removal") == 0)
+        db.execSQL("UPDATE queue SET status='QUEUED' WHERE status IN ('FAILED','RETRY_ALLOWED') AND removed=0")
         db.execSQL("UPDATE batch SET running=1")
     }
     fun creating(account: Long, channel: Long, media: Media, marker: String) = tx {
@@ -189,11 +197,12 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
         db.execSQL("UPDATE queue SET verified=1 WHERE id=? AND block=? AND status='SENT' AND removed=0",
             arrayOf<Any>(entry.media.id, entry.block))
     }
-    fun allowRetry(account: Long, path: String, marker: String) = tx { db ->
-        check(db.count("SELECT COUNT(*) FROM batch WHERE running=1") == 0)
-        if (db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=? AND marker=?", "$account", path, marker) == 1) {
-            db.execSQL("DELETE FROM ambiguity WHERE account=? AND path=? AND marker=?", arrayOf<Any>(account, path, marker))
-            db.execSQL("UPDATE queue SET creating=0, marker='', status='FAILED' WHERE marker=? AND status='UNKNOWN'", arrayOf(marker))
+    fun allowRetry(account: Long, candidates: List<RetryCandidate>) = tx { db ->
+        check(db.count("SELECT COUNT(*) FROM batch WHERE running=1") == 0 && db.count("SELECT COUNT(*) FROM removal") == 0)
+        for ((media, record) in candidates) {
+            if (db.count("SELECT COUNT(*) FROM ambiguity WHERE account=? AND path=? AND marker=?", "$account", media.path, record.marker) != 1) continue
+            db.execSQL("DELETE FROM ambiguity WHERE account=? AND path=? AND marker=?", arrayOf<Any>(account, media.path, record.marker))
+            db.execSQL("UPDATE queue SET creating=0, marker='', status='RETRY_ALLOWED' WHERE marker=? AND status='UNKNOWN'", arrayOf(record.marker))
         }
     }
     fun finish(elapsed: Long) { writableDatabase.execSQL("UPDATE batch SET running=0, elapsed=elapsed+?", arrayOf(elapsed)) }
@@ -227,21 +236,43 @@ internal class CamApp : Application() {
             finally { signingIn.value = false }
         }
     }
-    suspend fun checkOriginals(batch: Batch) = withContext(Dispatchers.IO) {
-        check(arena.me().id == batch.account)
-        for (entry in db.entries().filter { it.status == Status.SENT && it.block > 0 && !it.verified && !it.removed }) {
-            val media = entry.media
+    private suspend fun compareMedia(block: Block, media: Media, onProgress: (Media, Long) -> Unit): Boolean {
+        if (!matchesMedia(this, media)) return false
+        val original = { checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(media.uri)))) }
+        onProgress(media, 0)
+        return arena.sameOriginal(block, media.bytes, original, strictNetwork = true) { onProgress(media, it) } && matchesMedia(this, media)
+    }
+    suspend fun checkFiles(account: Long, files: List<Media>, batch: Batch? = null, onProgress: (Media?, Long) -> Unit = { _, _ -> }): CheckResult = withContext(Dispatchers.IO) {
+        check(arena.me().id == account)
+        val retryable = mutableListOf<RetryCandidate>()
+        var unable = false
+        var found = 0
+        val entries = if (batch == null) emptyMap() else db.entries().associateBy { it.media.id }
+        for (media in files) {
             try {
-                if (!matchesMedia(this@CamApp, media)) continue
-                val block = arena.block(entry.block) {}
-                if (block.id != entry.block || block.state != "available" || !arena.connected(block.id, batch.channel.id) {}) continue
-                val original = { checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(media.uri)))) }
-                if (arena.sameOriginal(block, media.bytes, original) && matchesMedia(this@CamApp, media)) db.recordRecheck(batch, entry)
+                val record = db.unconfirmed(account, media.path)
+                if (record != null) {
+                    val block = arena.findUpload(record.channel, account, record.marker) {}
+                    if (block == null) {
+                        if (matchesMedia(this@CamApp, media)) retryable += RetryCandidate(media, record)
+                        continue
+                    }
+                    if (block.state == "available" && arena.connected(block.id, record.channel) {} &&
+                        db.recovered(account, media, record, block.id, compareMedia(block, media, onProgress))) found++
+                } else if (batch != null) {
+                    val entry = entries[media.id]?.takeIf { it.status == Status.SENT && it.block > 0 && !it.verified && !it.removed } ?: continue
+                    val block = arena.block(entry.block) {}
+                    if (block.id == entry.block && block.state == "available" && arena.connected(block.id, batch.channel.id) {} &&
+                        compareMedia(block, media, onProgress)) db.recordRecheck(batch, entry)
+                }
             } catch (e: Exception) {
                 if (e is CancellationException || (e is HttpError && e.status == 401)) throw e
-            }
+                unable = true
+            } finally { onProgress(null, 0) }
         }
+        CheckResult(if (unable) emptyList() else retryable, unable, found)
     }
+    var removalGrant: Long? = null
     val uploadIssue = MutableStateFlow<Int?>(null)
     fun changed() { store.value += 1 }
     fun recent(user: Long): List<Channel> = runCatching {

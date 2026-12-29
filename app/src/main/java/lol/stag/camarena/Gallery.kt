@@ -55,7 +55,7 @@ private val warmYellow = Color(0xffffce63)
 private val redAccent = Color(0xffffb4ab)
 @Composable private fun reuploadAccent() = if (MaterialTheme.colorScheme.background.red < .5f) warmYellow else Color(0xff704d00)
 @Composable private fun oversizeAccent() = if (MaterialTheme.colorScheme.background.red < .5f) redAccent else Color(0xffa32027)
-@Composable private fun SelectionWarning(text: String, oversize: Boolean) {
+@Composable internal fun SelectionWarning(text: String, oversize: Boolean) {
     val dark = MaterialTheme.colorScheme.background.red < .5f
     val tone = if (oversize) oversizeAccent() else reuploadAccent()
     val fill = if (oversize) { if (dark) Color(0xff3b1718) else Color(0xffffdad7) } else { if (dark) Color(0xff372800) else Color(0xffffe5a4) }

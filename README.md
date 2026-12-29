@@ -4,6 +4,8 @@ Move photos and videos from Android into Are.na. Android 11 or later. This is an
 
 [Download the latest APK](https://github.com/tuta-amb/cam.are.na/releases/latest)
 
+<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/tuta-amb/cam.are.na"><img src="docs/badges/obtainium.png" height="48" alt="Get it on Obtainium"></a>
+
 <p><img src="docs/screenshots/01-sign-in.png" width="200" alt="Sign in"> <img src="docs/screenshots/02-collections.png" width="200" alt="Collections"> <img src="docs/screenshots/03-all.png" width="200" alt="All"> <img src="docs/screenshots/04-editions.png" width="200" alt="Editions"> <img src="docs/screenshots/05-date-range.png" width="200" alt="Date range"> <img src="docs/screenshots/06-channel.png" width="200" alt="Channel"> <img src="docs/screenshots/07-upload.png" width="200" alt="Uploading"> <img src="docs/screenshots/08-results.png" width="200" alt="Results"> <img src="docs/screenshots/09-delete-confirm.png" width="200" alt="Delete forever"></p>
 
 Emulator captures with generated photos, refreshed on each release.

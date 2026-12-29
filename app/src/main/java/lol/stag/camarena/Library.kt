@@ -1,0 +1,92 @@
+package lol.stag.camarena
+
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.net.Uri
+import android.provider.MediaStore
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+private const val MIB = 1_048_576L
+internal data class Media(
+    val id: Long, val uri: String, val directory: String, val name: String,
+    val mime: String, val bytes: Long, val taken: Long, val modified: Long
+) {
+    val path get() = directory.trimEnd('/') + "/" + name
+    val isRaw get() = name.endsWith(".dng", true)
+    val video get() = mime.startsWith("video/")
+    val tooLarge get() = bytes > (if (video) 250L else 25L) * MIB
+    val uploadName get() = if (isRaw) name.dropLast(4) + ".tiff" else name
+    val uploadMime get() = if (isRaw) "image/tiff" else mime
+    val title get() = name.substringBeforeLast('.', name).ifEmpty { name }
+    fun date(zone: ZoneId = ZoneId.systemDefault()): LocalDate = Instant.ofEpochMilli(taken).atZone(zone).toLocalDate()
+    fun description(zone: ZoneId = ZoneId.systemDefault()): String = stamp.withZone(zone).format(Instant.ofEpochMilli(taken))
+    companion object { private val stamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", Locale.ROOT) }
+}
+
+internal data class Edition(val media: Media, val label: String?, val cover: Boolean = false)
+internal data class Stack(val editions: List<Edition>) {
+    val cover get() = editions.first().media
+    val key get() = cover.id
+}
+
+private val pixels = Regex("^(PXL_[0-9]{8}_[0-9]{6,9}|(?:IMG|MVIMG)_[0-9]{8}_[0-9]{6,9})([._~].*)?$", RegexOption.IGNORE_CASE)
+private val burst = Regex("BURST[_-]?0*([0-9]+)")
+private val modes = listOf("ACTION_PAN" to "ACTION PAN", "LONG_EXPOSURE" to "LONG EXP", "MACRO_FOCUS" to "MACRO",
+    "PORTRAIT" to "PORTRAIT", "PHOTOSPHERE" to "SPHERE", "PANO" to "PANO", "NIGHT" to "NIGHT",
+    "SLOW_MOTION" to "SLOW MO", "SLOMO" to "SLOW MO", "CINEMATIC" to "CINEMATIC", "ADD_ME" to "ADD ME",
+    "MOTION" to "MOTION", "MP" to "MOTION", "TIMELAPSE" to "TIME LAPSE", "TS" to "TIME LAPSE", "VB" to "BOOST")
+private fun hasSuffixWord(s: String, word: String): Boolean = Regex("(?:^|[^A-Z])$word(?:[^A-Z]|$)").containsMatchIn(s)
+
+internal fun stackMedia(media: List<Media>): List<Stack> = media.groupBy { item ->
+    val prefix = pixels.matchEntire(item.title)?.groupValues?.get(1)?.uppercase(Locale.ROOT)
+    // Do not join unrelated photos with similar timestamps or duplicate filenames in copies/downloads.
+    if (prefix != null) item.directory + "|" + prefix else item.directory + "|" + item.title
+}.values.flatMap { candidates ->
+    val editions = candidates.map { item ->
+        val parsed = pixels.matchEntire(item.title)
+        val suffix = parsed?.groupValues?.get(2).orEmpty().uppercase(Locale.ROOT)
+        val isCover = hasSuffixWord(suffix, "COVER")
+        val label = when {
+            item.isRaw -> "RAW"
+            isCover -> "COVER"
+            hasSuffixWord(suffix, "ORIGINA[L]?") -> "OG"
+            suffix.contains('~') || hasSuffixWord(suffix, "EDIT(?:ED)?") -> "EDIT"
+            burst.containsMatchIn(suffix) -> burst.find(suffix)?.groupValues?.get(1)
+            item.name.startsWith("MVIMG_", true) -> "MOTION"
+            else -> modes.firstOrNull { hasSuffixWord(suffix, it.first) }?.second ?: if (suffix.isNotBlank()) "??" else null
+        }
+        Edition(item, label, isCover)
+    }.sortedWith(compareByDescending<Edition> { it.cover }.thenBy { it.media.isRaw }.thenBy { it.label == "EDIT" }.thenBy { it.media.name })
+    val knownPair = editions.any { it.cover || it.label == "RAW" || it.label == "OG" || it.label == "EDIT" || it.label?.toIntOrNull() != null }
+    if (knownPair) listOf(Stack(editions)) else editions.map { Stack(listOf(it)) }
+}.sortedWith(compareByDescending<Stack> { it.cover.taken }.thenByDescending { it.key })
+
+internal fun scanMedia(resolver: ContentResolver): List<Media> {
+    val cols = arrayOf("_id", "relative_path", "_display_name", "mime_type", "_size", "datetaken", "date_modified", "date_added", "media_type")
+    val table = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+    return resolver.query(table, cols, "(media_type=1 OR media_type=3) AND is_pending=0 AND is_trashed=0", null, "datetaken DESC")?.use { cur ->
+        buildList {
+            while (cur.moveToNext()) {
+                val id = cur.getLong(0)
+                val directory = cur.getString(1)?.takeIf(String::isNotBlank) ?: continue
+                val name = cur.getString(2)?.takeIf(String::isNotBlank) ?: continue
+                val image = cur.getInt(8) == 1
+                val typed = if (image) MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY) else MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val mime = cur.getString(3) ?: if (image) "image/*" else "video/*"
+                val modified = cur.getLong(6)
+                val taken = cur.getLong(5).takeIf { it > 0 } ?: (modified.takeIf { it > 0 } ?: cur.getLong(7)) * 1000
+                add(Media(id, ContentUris.withAppendedId(typed, id).toString(), directory, name, mime, cur.getLong(4), taken, modified))
+            }
+        }
+    } ?: emptyList()
+}
+
+internal fun matchesMedia(resolver: ContentResolver, item: Media): Boolean = runCatching {
+    resolver.query(Uri.parse(item.uri), arrayOf("relative_path", "_display_name", "_size", "date_modified", "is_trashed"), null, null, null)?.use { c ->
+        c.moveToFirst() && c.getString(0) == item.directory && c.getString(1) == item.name && c.getLong(2) == item.bytes && c.getLong(3) == item.modified && c.getInt(4) == 0
+    } ?: false
+}.getOrDefault(false)

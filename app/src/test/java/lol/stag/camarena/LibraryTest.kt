@@ -1,0 +1,34 @@
+package lol.stag.camarena
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.time.ZoneOffset
+
+class LibraryTest {
+    private fun media(name: String, id: Long = 1, size: Long = 1, folder: String = "DCIM/Camera/") =
+        Media(id, "content://fake/$id", folder, name, if (name.endsWith("mp4")) "video/mp4" else "image/jpeg", size, 0, 1)
+
+    @Test fun caps() {
+        assertFalse(media("a.jpg", size = 25L shl 20).tooLarge)
+        assertTrue(media("a.jpg", size = (25L shl 20)+1).tooLarge)
+        assertFalse(media("a.mp4", size = 250L shl 20).tooLarge)
+        assertTrue(media("a.mp4", size = (250L shl 20)+1).tooLarge)
+    }
+    @Test fun rawPairAndOriginalMetadata() {
+        val root = "PXL_20261229_081000100.RAW-"
+        val raw = media(root + "02.ORIGINAL.dng", 2)
+        val cover = media(root + "01.COVER.jpg")
+        assertEquals(listOf("COVER", "RAW"), stackMedia(listOf(raw, cover)).single().editions.map { it.label })
+        assertEquals(root + "02.ORIGINAL.tiff", raw.uploadName)
+        assertEquals(root + "02.ORIGINAL", raw.title)
+        assertEquals("DCIM/Camera/" + raw.name, raw.path)
+        assertEquals("1970-01-01 00:00:00", raw.description(ZoneOffset.UTC))
+        assertEquals(2, stackMedia(listOf(raw.copy(directory = "Downloads/"), cover)).size)
+    }
+    @Test fun modes() {
+        val root = "PXL_20261229_081000100."
+        assertEquals("MOTION", stackMedia(listOf(media(root+"MP.jpg"))).single().editions.single().label)
+        assertEquals("??", stackMedia(listOf(media(root+"FUTURE_MODE.jpg"))).single().editions.single().label)
+        assertEquals(listOf("COVER", "BOOST"), stackMedia(listOf(media(root+"VB-02.MAIN.mp4", 2), media(root+"VB-01.COVER.mp4"))).single().editions.map { it.label })
+    }
+}

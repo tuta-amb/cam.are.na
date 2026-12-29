@@ -122,8 +122,15 @@ else:
         tap('Field notes'); tap('Upload'); node('Uploading'); shot('07-upload')
         node('Checking original'); shot('07b-checking-original')
         node('Open channel'); shot('08-results')
-        tap('Delete forever'); node('This can\'t be undone'); shot('09-delete-confirm')
+        # Media management is offered once; declining leaves removal exactly as before.
+        tap('Delete forever'); node('Not now'); shot('08b-media-prompt'); tap('Not now')
+        node('This can\'t be undone'); shot('09-delete-confirm')
         tap('Cancel')
+        tap('Trash 2 from device'); node('Don\u2019t allow', 'Don\'t allow', 'Deny'); shot('09b-system-trash-prompt')
+        tap('Don\u2019t allow', 'Don\'t allow', 'Deny')
+        # With the special access granted, the same action finishes with no system prompt.
+        adb('shell','appops','set',pkg,'MANAGE_MEDIA','allow')
+        tap('Trash 2 from device'); node('Moved 2 to trash'); shot('09c-trashed-silently')
 
     else:
         # "Selected photos only": Photo access is offered, opens the system prompt, then goes away.

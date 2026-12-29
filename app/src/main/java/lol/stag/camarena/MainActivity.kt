@@ -171,6 +171,15 @@ internal class MainActivity : ComponentActivity() {
         }
         val locationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { location = it }
         val notifyPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        fun removalPlan(forever: Boolean) = DeletePlan(forever, entries.filter { it.status == Status.SENT && it.verified && !it.removed },
+            entries.filter { it.status == Status.BIG && !it.removed }, entries.filter { it.status == Status.FAILED && !it.removed })
+        // Offered once, before the first removal. Removal works either way.
+        var mediaPrompt by rememberSaveable { mutableStateOf<Boolean?>(null) }
+        fun resumeRemoval() {
+            mediaPrompt?.let { if (entries.isNotEmpty()) delete = removalPlan(it) }
+            mediaPrompt = null
+        }
+        val mediaSettings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { resumeRemoval() }
         val remove = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
             val request = removalRequest
             removalRequest = null
@@ -356,8 +365,9 @@ internal class MainActivity : ComponentActivity() {
                                     checkForUploads(account.id, entries.filter { it.needsCheck }.map { it.media }, current)
                                 }
                             }, trash = { forever ->
-                                delete = DeletePlan(forever, entries.filter { it.status == Status.SENT && it.verified && !it.removed },
-                                    entries.filter { it.status == Status.BIG && !it.removed }, entries.filter { it.status == Status.FAILED && !it.removed })
+                                if (Build.VERSION.SDK_INT >= 31 && !MediaStore.canManageMedia(this@MainActivity) &&
+                                    !app.settings.getBoolean("askedManageMedia", false)) mediaPrompt = forever
+                                else delete = removalPlan(forever)
                             })
                         pick -> Picker(app, account, back) {
                             if (current?.running == true || removal != null) { pick = false; jobView = true; fault = "Finish the previous batch first" }
@@ -487,6 +497,18 @@ internal class MainActivity : ComponentActivity() {
                     }) },
                     dismissButton = { TextButton(onClick = { recover(false) }) { Text("Keep files") } },
                     confirmButton = { if (state.remaining.isNotEmpty()) TextButton(onClick = { recover(true) }) { Text("Review removal") } })
+            }
+            if (mediaPrompt != null) {
+                fun asked() = app.settings.edit().putBoolean("askedManageMedia", true).apply()
+                AlertDialog(onDismissRequest = { mediaPrompt = null }, title = { Text("Skip Android's prompt?") },
+                    text = { Text("Allow media management to remove files without it. Optional.") },
+                    dismissButton = { TextButton(onClick = { asked(); resumeRemoval() }) { Text("Not now") } },
+                    confirmButton = { TextButton(onClick = {
+                        asked()
+                        if (Build.VERSION.SDK_INT >= 31) runCatching {
+                            mediaSettings.launch(Intent(android.provider.Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.parse("package:$packageName")))
+                        }.onFailure { resumeRemoval() }
+                    }) { Text("Allow") } })
             }
             delete?.let { plan -> DeleteDialog(plan, { delete = null }) { list ->
                 delete = null

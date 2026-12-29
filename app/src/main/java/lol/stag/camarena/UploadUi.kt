@@ -120,30 +120,19 @@ private fun duration(ms: Long): String {
 
 @Composable internal fun JobScreen(batch: Batch, entries: List<Entry>, transfer: Transfer, active: Boolean,
     deleting: Boolean, removed: Int, deleteTotal: Int, back: () -> Unit, open: () -> Unit, retry: () -> Unit,
-    verifying: Boolean, verifyCard: Pair<Media, Transfer>?, verify: () -> Unit, trash: (Boolean) -> Unit) {
+    verify: () -> Unit, trash: (Boolean) -> Unit) {
     val completed = remember(entries) { entries.filter { it.status == Status.SENT } }
     val left = remember(entries) { entries.filter { it.status == Status.QUEUED } }
     val big = remember(entries) { entries.count { it.status == Status.BIG } }
     val failures = remember(entries) { entries.count { it.status == Status.FAILED } }
     val unsure = remember(entries) { entries.count { it.status == Status.UNKNOWN && !it.removed } }
-    val retryable = remember(entries) { entries.count { it.status == Status.FAILED && !it.removed } }
+    val allowed = remember(entries) { entries.count { it.status == Status.RETRY_ALLOWED && !it.removed } }
+    val retryable = allowed + remember(entries) { entries.count { it.status == Status.FAILED && !it.removed } }
     val unverified = completed.count { !it.verified && !it.removed }
     val total = entries.size - big
     if (batch.running || active) {
-        Column(Modifier.fillMaxSize()) {
-            Header(if (active) "Uploading" else "Upload paused", if (!active) back else null)
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("${completed.size}", fontSize = 46.sp, fontWeight = FontWeight.Bold, lineHeight = 48.sp)
-                    Text("/ $total", Modifier.padding(bottom = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 20.sp)
-                }
-                LinearProgressIndicator(progress = { if (total == 0) 0f else completed.size.toFloat() / total }, modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(8.dp)))
-                if (!active) Button(retry, Modifier.fillMaxWidth()) { Text("Resume") }
-            }
-            LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(left, key = { it.media.id }) { entry -> FileCard(entry.media, transfer.takeIf { it.id == entry.media.id }) }
-            }
-        }
+        TransferScreen(if (active) "Uploading" else "Upload paused", completed.size, total,
+            left.map { it.media }, transfer, if (active) null else back, if (active) null else retry)
         return
     }
     val bytes = completed.sumOf { it.media.bytes }
@@ -162,16 +151,14 @@ private fun duration(ms: Long): String {
             StatRow("$big" to "too large", "$failures" to "failed")
             if (unsure > 0) Text(if (unsure == 1) "1 upload may not have finished." else "$unsure uploads may not have finished.",
                 Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            if (allowed > 0) Text(if (allowed == 1) "1 file ready to retry." else "$allowed files ready to retry.",
+                Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
             if (unverified > 0) Text(if (unverified == 1) "1 uploaded copy couldn't have its content verified." else "$unverified uploaded copies couldn't have their content verified.", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         }
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (retryable > 0 && !deleting && !verifying) TextButton(retry, Modifier.fillMaxWidth()) {
-                Glyph(R.drawable.ic_refresh); Spacer(Modifier.width(6.dp)); Text("Retry $retryable failed")
-            }
+            if (retryable > 0 && !deleting) TextButton(retry, Modifier.fillMaxWidth()) { Text("Retry $retryable") }
             val needsCheck = entries.count { it.needsCheck }
-            if (verifying) {
-                if (verifyCard == null) LinearProgressIndicator(Modifier.fillMaxWidth()) else FileCard(verifyCard.first, verifyCard.second)
-            } else if (needsCheck > 0 && !deleting) TextButton(verify, Modifier.fillMaxWidth()) {
+            if (needsCheck > 0 && !deleting) TextButton(verify, Modifier.fillMaxWidth()) {
                 Text(if (needsCheck == 1) "Verify 1 file was successful" else "Verify $needsCheck files were successful")
             }
             Button(open, Modifier.fillMaxWidth().height(54.dp)) { Glyph(R.drawable.ic_open); Spacer(Modifier.width(8.dp)); Text("Open channel") }
@@ -180,13 +167,32 @@ private fun duration(ms: Long): String {
                     Text("Removing $removed / $deleteTotal")
                     LinearProgressIndicator(progress = { removed.toFloat() / deleteTotal.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
-            } else if (removable && !verifying) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            } else if (removable) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 FilledTonalButton(onClick = { trash(false) }, modifier = Modifier.weight(1f).height(54.dp), shape = RoundedCornerShape(28.dp, 6.dp, 6.dp, 28.dp)) {
                     Glyph(R.drawable.ic_trash); Spacer(Modifier.width(8.dp)); Text(if (trashCount == 0) "Trash from device" else "Trash $trashCount from device")
                 }
                 FilledTonalButton(onClick = { trash(true) }, modifier = Modifier.width(63.dp).height(54.dp), contentPadding = PaddingValues(0.dp),
                     shape = RoundedCornerShape(6.dp, 28.dp, 28.dp, 6.dp)) { Glyph(R.drawable.ic_trash_forever, "Delete forever", tint = MaterialTheme.colorScheme.error) }
             }
+        }
+    }
+}
+
+@Composable internal fun TransferScreen(title: String, done: Int, total: Int, pending: List<Media>, transfer: Transfer,
+    back: (() -> Unit)? = null, resume: (() -> Unit)? = null) {
+    Column(Modifier.fillMaxSize()) {
+        Header(title, back)
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("$done", fontSize = 46.sp, fontWeight = FontWeight.Bold, lineHeight = 48.sp)
+                Text("/ $total", Modifier.padding(bottom = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 20.sp)
+            }
+            LinearProgressIndicator(progress = { (done.toFloat() / total.coerceAtLeast(1)).coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(8.dp)))
+            if (resume != null) Button(resume, Modifier.fillMaxWidth()) { Text("Resume") }
+        }
+        LazyColumn(contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(pending, key = { it.id }) { media -> FileCard(media, transfer.takeIf { it.id == media.id }) }
         }
     }
 }

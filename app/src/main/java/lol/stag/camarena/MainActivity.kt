@@ -103,8 +103,11 @@ internal class MainActivity : ComponentActivity() {
         var interrupted by remember { mutableStateOf<InterruptedRemoval?>(null) }
         var removalRequest by rememberSaveable { mutableStateOf<String?>(null) }
         var verifyInProgress by remember { mutableStateOf(false) }
-        val verifyProgress = remember { MutableStateFlow<Pair<Media, Transfer>?>(null) }
-        val verifyCard by verifyProgress.collectAsState()
+        var verifyFiles by remember { mutableStateOf<List<Media>>(emptyList()) }
+        val verifyProgress = remember { MutableStateFlow(Transfer()) }
+        val verifyTransfer by verifyProgress.collectAsState()
+        val verifiedCount = remember { MutableStateFlow(0) }
+        val checkedFiles by verifiedCount.collectAsState()
         var retryReview by remember { mutableStateOf<RetryReview?>(null) }
         var historyOwner by rememberSaveable { mutableStateOf<Long?>(null) }
         var importUri by rememberSaveable { mutableStateOf<String?>(null) }
@@ -283,11 +286,13 @@ internal class MainActivity : ComponentActivity() {
             batch = state.first; entries = if (batch != null) state.second else emptyList(); uploaded = state.third
         }
         suspend fun checkForUploads(owner: Long, items: List<Media>, current: Batch? = null) {
+            verifyFiles = items
+            verifiedCount.value = 0
             verifyInProgress = true
             try {
-                val result = app.checkFiles(owner, items, current) { media, bytes ->
-                    verifyProgress.value = media?.let { it to Transfer(it.id, bytes, waiting = bytes == 0L, checking = true) }
-                }
+                val result = app.checkFiles(owner, items, current, onProgress = { media, bytes ->
+                    verifyProgress.value = Transfer(media.id, bytes.coerceAtLeast(0), waiting = bytes <= 0, checking = true)
+                }, onDone = { verifyProgress.value = Transfer(); verifiedCount.value++ })
                 if (profile?.id != owner) return
                 if (result.retryable.isNotEmpty()) retryReview = RetryReview(owner, result.retryable)
                 else if (result.unable) fault = "Couldn't verify some files"
@@ -295,7 +300,7 @@ internal class MainActivity : ComponentActivity() {
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 if (e is HttpError && e.status == 401) app.uploadIssue.value = 401 else fault = "Couldn't verify files"
-            } finally { verifyInProgress = false; verifyProgress.value = null; app.changed() }
+            } finally { verifyInProgress = false; verifyFiles = emptyList(); verifyProgress.value = Transfer(); app.changed() }
         }
         val snackbar = remember { SnackbarHostState() }
         LaunchedEffect(fault) { fault?.let { snackbar.showSnackbar(it); fault = null } }
@@ -312,13 +317,14 @@ internal class MainActivity : ComponentActivity() {
             val current = batch
             val canSeeJob = active || (jobView && current != null)
             val back = { when { pick -> pick = false; canSeeJob && !active -> jobView = false; album != null -> album = null; else -> Unit } }
-            BackHandler(enabled = pick || album != null || (canSeeJob && !active), onBack = back)
+            BackHandler(enabled = verifyInProgress || pick || album != null || (canSeeJob && !active)) { if (!verifyInProgress) back() }
             Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { inset ->
                 Box(Modifier.fillMaxSize().padding(inset)) {
                     when {
                         account == null -> Welcome(signBusy || checkingSignIn, signedIn) {
                             if (signedIn) profileAttempt++ else if (!runCatching { open(app.auth.start()) }.getOrDefault(false)) { app.auth.cancelStart(); fault = "Couldn't open Are.na" }
                         }
+                        verifyInProgress -> TransferScreen("Verifying", checkedFiles, verifyFiles.size, verifyFiles.drop(checkedFiles), verifyTransfer)
                         canSeeJob && current != null -> JobScreen(current, entries, transfer, active, removal != null, removal?.done ?: 0, removal?.total ?: 0, back,
                             open = { open(Uri.parse(current.channel.url)) }, retry = {
                                 if (!location) { sheet = "location" } else if (!starting) scope.launch {
@@ -328,7 +334,7 @@ internal class MainActivity : ComponentActivity() {
                                     runCatching { startForegroundService(Intent(this@MainActivity, UploadService::class.java)) }.onFailure { fault = "Couldn't start upload" }
                                     starting = false
                                 }
-                            }, verifying = verifyInProgress, verifyCard = verifyCard, verify = {
+                            }, verify = {
                                 if (!location) sheet = "location"
                                 else if (!verifyInProgress && !starting) scope.launch {
                                     checkForUploads(account.id, entries.filter { it.needsCheck }.map { it.media }, current)
@@ -398,7 +404,7 @@ internal class MainActivity : ComponentActivity() {
                             if (oversized > 0) SelectionWarning("$oversized too large · Will be skipped", true)
                             if (repeat > 0) SelectionWarning("$repeat already uploaded · Will upload again", false)
                             if (target.visibility != "private") Text("Others may see these files, including GPS if present.")
-                            if (current != null && entries.any { it.status in setOf(Status.FAILED, Status.UNKNOWN) && !it.removed }) Text("Replaces previous batch results")
+                            if (current != null && entries.any { it.status in setOf(Status.FAILED, Status.UNKNOWN, Status.RETRY_ALLOWED) && !it.removed }) Text("Replaces previous batch results")
                         }
                     },
                     dismissButton = { TextButton(onClick = { sheet = ""; startTarget = null }) { Text("Cancel") } }, confirmButton = {

@@ -242,7 +242,7 @@ internal class CamApp : Application() {
         onProgress(media, 0)
         return arena.sameOriginal(block, media.bytes, original, strictNetwork = true) { onProgress(media, it) } && matchesMedia(this, media)
     }
-    suspend fun checkFiles(account: Long, files: List<Media>, batch: Batch? = null, onProgress: (Media?, Long) -> Unit = { _, _ -> }): CheckResult = withContext(Dispatchers.IO) {
+    suspend fun checkFiles(account: Long, files: List<Media>, batch: Batch? = null, onProgress: (Media, Long) -> Unit = { _, _ -> }, onDone: () -> Unit = {}): CheckResult = withContext(Dispatchers.IO) {
         check(arena.me().id == account)
         val retryable = mutableListOf<RetryCandidate>()
         var unable = false
@@ -250,6 +250,7 @@ internal class CamApp : Application() {
         val entries = if (batch == null) emptyMap() else db.entries().associateBy { it.media.id }
         for (media in files) {
             try {
+                onProgress(media, -1)
                 val record = db.unconfirmed(account, media.path)
                 if (record != null) {
                     val block = arena.findUpload(record.channel, account, record.marker) {}
@@ -268,7 +269,7 @@ internal class CamApp : Application() {
             } catch (e: Exception) {
                 if (e is CancellationException || (e is HttpError && e.status == 401)) throw e
                 unable = true
-            } finally { onProgress(null, 0) }
+            } finally { onDone() }
         }
         CheckResult(if (unable) emptyList() else retryable, unable, found)
     }

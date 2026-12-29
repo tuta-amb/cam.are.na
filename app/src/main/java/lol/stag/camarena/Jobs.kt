@@ -27,7 +27,7 @@ internal data class Entry(val media: Media, val status: Status, val block: Long 
 internal data class Batch(val account: Long, val channel: Channel, val started: Long, val elapsed: Long = 0, val running: Boolean = false)
 internal data class Unconfirmed(val channel: Long, val marker: String)
 internal data class Removal(val batch: Long, val permanent: Boolean, val total: Int, val done: Int, val skipped: Int, val inflight: Boolean)
-internal data class Transfer(val id: Long = -1, val bytes: Long = 0, val speed: Double = 0.0, val waiting: Boolean = false, val finishing: Boolean = false)
+internal data class Transfer(val id: Long = -1, val bytes: Long = 0, val speed: Double = 0.0, val waiting: Boolean = false, val finishing: Boolean = false, val checking: Boolean = false)
 
 internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqlite", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
@@ -281,7 +281,10 @@ internal class UploadService : Service() {
                 }
                 check(state.state == "available")
                 check(app.arena.connected(state.id, batch.channel.id, wait))
-                val verified = matchesMedia(contentResolver, m) && app.arena.sameOriginal(state, m.bytes, original) && matchesMedia(contentResolver, m)
+                app.transfer.value = Transfer(m.id, checking = true)
+                val verified = matchesMedia(contentResolver, m) && app.arena.sameOriginal(state, m.bytes, original) {
+                    app.transfer.value = Transfer(m.id, it, checking = true)
+                } && matchesMedia(contentResolver, m)
                 app.db.success(batch.account, m, verified)
                 done++
                 notify.notify(10, notification(done, entries.size))

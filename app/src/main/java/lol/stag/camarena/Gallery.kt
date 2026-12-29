@@ -51,7 +51,21 @@ private val thumbnailCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024)
 private val thumbnailIO = Dispatchers.IO.limitedParallelism(3)
 private val dateFormat = DateTimeFormatter.ofPattern("EEE, MMM d, uuuu")
 private val monthFormat = DateTimeFormatter.ofPattern("MMMM uuuu")
-private val amber = Color(0xffffb648)
+private val warmYellow = Color(0xffffce63)
+private val redAccent = Color(0xffffb4ab)
+@Composable private fun reuploadAccent() = if (MaterialTheme.colorScheme.background.red < .5f) warmYellow else Color(0xff704d00)
+@Composable private fun oversizeAccent() = if (MaterialTheme.colorScheme.background.red < .5f) redAccent else Color(0xffa32027)
+@Composable private fun SelectionWarning(text: String, oversize: Boolean) {
+    val dark = MaterialTheme.colorScheme.background.red < .5f
+    val tone = if (oversize) oversizeAccent() else reuploadAccent()
+    val fill = if (oversize) { if (dark) Color(0xff3b1718) else Color(0xffffdad7) } else { if (dark) Color(0xff372800) else Color(0xffffe5a4) }
+    Surface(color = fill, contentColor = tone, shape = RoundedCornerShape(16.dp), modifier = Modifier.padding(horizontal = 12.dp, vertical = 3.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Glyph(if (oversize) R.drawable.ic_priority else R.drawable.ic_uploaded, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(8.dp)); Text(text, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
 private const val ALL = "*"
 
 @Composable internal fun Thumb(media: Media, modifier: Modifier = Modifier, dim: Boolean = false, label: String? = null, pixels: Int = 256) {
@@ -133,6 +147,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
     var anchor by remember(album, stacks) { mutableStateOf<Int?>(null) }
     val grid = rememberLazyGridState()
     val big = if (selection.isEmpty()) 0 else remember(library, selection) { library.count { it.id in selection && it.tooLarge } }
+    val again = if (selection.isEmpty() || !showUploaded) 0 else remember(library, selection, uploaded) { library.count { it.id in selection && !it.tooLarge && it.path in uploaded } }
     fun toggle(ids: List<Long>) {
         anchor = null
         select(if (ids.all { it in selection }) selection - ids.toSet() else selection + ids)
@@ -162,11 +177,8 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                     }
                 }
             }
-            if (big > 0) Surface(color = amber, contentColor = Color(0xff2b1b00), shape = RoundedCornerShape(20.dp), modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Glyph(R.drawable.ic_warning); Spacer(Modifier.width(8.dp)); Text("$big too large, will be skipped")
-                }
-            }
+            if (big > 0) SelectionWarning("$big too large · Will be skipped", true)
+            if (again > 0) SelectionWarning("$again already uploaded · Will upload again", false)
             when {
                 !permission -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Button(ask) { Text("Allow photo access") } }
                 !ready -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
@@ -230,7 +242,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                                     val chosen = stack.editions.filter { it.media.id in selection }
                                     val cover = stack.editions.first()
                                     Tile(cover, chosen.isNotEmpty(), chosen.any { it.media.tooLarge }, chosen.size in 1 until stack.editions.size,
-                                        stack.editions.all { it.media.path in uploaded }, if (stack.editions.size > 1) stack.editions.size else 0,
+                                        stack.editions.all { it.media.path in uploaded }, chosen.any { !it.media.tooLarge && it.media.path in uploaded }, if (stack.editions.size > 1) stack.editions.size else 0,
                                         onExpand = { expanded = if (expanded == stack.key) null else stack.key },
                                         onClick = { toggle(stack.editions.map { it.media.id }) })
                                 }
@@ -249,7 +261,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                                                     lineItems.forEach { edition ->
                                                         val part = edition.media
                                                         Box(Modifier.weight(1f)) { Tile(edition.copy(label = edition.label ?: "OG"), part.id in selection,
-                                                            part.tooLarge && part.id in selection, false, part.path in uploaded, 0,
+                                                            part.tooLarge && part.id in selection, false, part.path in uploaded, part.id in selection && !part.tooLarge && part.path in uploaded, 0,
                                                             onClick = { toggle(listOf(part.id)) }) }
                                                     }
                                                     repeat(3 - lineItems.size) { Spacer(Modifier.weight(1f)) }
@@ -265,8 +277,7 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
                 }
             }
         }
-        if (selection.isNotEmpty()) LargeFloatingActionButton(next, Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp).size(78.dp, 60.dp),
-            containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) { Glyph(R.drawable.ic_forward, "Choose channel", Modifier.size(30.dp)) }
+        if (selection.isNotEmpty()) Button(next, Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 18.dp).height(54.dp)) { Text("Choose channel") }
     }
     if (dates) DateRange(stacks.flatMap { it.editions }.map { it.media }, selection, { dates = false }) { add -> select(selection + add); dates = false; anchor = null }
 }
@@ -281,24 +292,34 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
     }
 }
 
-@Composable private fun Tile(edition: Edition, checked: Boolean, warning: Boolean, partial: Boolean, dim: Boolean,
+@Composable private fun Tile(edition: Edition, checked: Boolean, warning: Boolean, partial: Boolean, dim: Boolean, again: Boolean,
     editions: Int, onExpand: () -> Unit = {}, onClick: () -> Unit) {
     val shape = RoundedCornerShape(if (checked) 15.dp else 6.dp)
-    val accent = if (warning) amber else MaterialTheme.colorScheme.primary
+    val oversized = oversizeAccent()
+    val reupload = reuploadAccent()
+    val accent = if (warning) oversized else if (again) reupload else MaterialTheme.colorScheme.primary
+    val chosenInk = if (warning || again) { if (MaterialTheme.colorScheme.background.red < .5f) Color(0xff241717) else Color.White } else MaterialTheme.colorScheme.onPrimary
     Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(shape).clickable(role = Role.Checkbox, onClick = onClick)
         .semantics { selected = checked }.then(if (checked) Modifier.border(3.dp, accent, shape) else Modifier)) {
         Thumb(edition.media, Modifier.matchParentSize().padding(if (checked) 3.dp else 0.dp).clip(shape), dim, edition.media.name)
-        if (checked) Surface(Modifier.align(Alignment.TopStart).padding(5.dp).size(22.dp), color = accent, contentColor = if (warning) Color(0xff2b1b00) else MaterialTheme.colorScheme.onPrimary, shape = CircleShape) {
+        if (checked) Surface(Modifier.align(Alignment.TopStart).padding(5.dp).size(22.dp), color = accent, contentColor = chosenInk, shape = CircleShape) {
             Box(contentAlignment = Alignment.Center) {
-                if (partial && !warning) Text("−", fontWeight = FontWeight.Bold)
-                else Glyph(if (warning) R.drawable.ic_priority else R.drawable.ic_check, if (warning) "Too large" else null, Modifier.size(16.dp))
+                if (partial) Text("−", fontWeight = FontWeight.Bold)
+                else Glyph(R.drawable.ic_check, null, Modifier.size(16.dp))
             }
         }
         val label = edition.label ?: if (edition.media.video) "VIDEO" else null
         if (label != null) Surface(Modifier.align(Alignment.BottomStart).padding(5.dp), color = Color.Black.copy(alpha = .72f), contentColor = Color.White, shape = RoundedCornerShape(8.dp)) {
             Text(label, Modifier.padding(horizontal = 5.dp, vertical = 2.dp), fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1)
         }
-        if (dim) Glyph(R.drawable.ic_uploaded, "Already uploaded", Modifier.align(Alignment.BottomEnd).padding(4.dp).size(19.dp), Color.White)
+        if (warning || again || dim) Row(Modifier.align(Alignment.BottomEnd).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (again || dim) Surface(color = Color(0xff201907), shape = RoundedCornerShape(8.dp)) {
+                Glyph(R.drawable.ic_uploaded, if (again) "Will upload again" else "Already uploaded", Modifier.padding(3.dp).size(15.dp), warmYellow)
+            }
+            if (warning) Surface(color = Color(0xff281414), shape = RoundedCornerShape(8.dp)) {
+                Glyph(R.drawable.ic_priority, "Too large", Modifier.padding(3.dp).size(15.dp), redAccent)
+            }
+        }
         if (editions > 1) Box(Modifier.align(Alignment.TopEnd).size(44.dp).clickable(onClickLabel = "Expand $editions editions", onClick = onExpand).padding(4.dp), contentAlignment = Alignment.TopEnd) {
             Surface(color = Color.Black.copy(alpha = .72f), shape = RoundedCornerShape(12.dp), contentColor = Color.White) {
                 Row(Modifier.padding(4.dp), verticalAlignment = Alignment.CenterVertically) {

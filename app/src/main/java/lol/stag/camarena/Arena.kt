@@ -295,8 +295,11 @@ internal class Arena(private val auth: Auth) {
     }
     suspend fun connected(block: Long, channel: Long, wait: (Long) -> Unit): Boolean = BuildConfig.DEMO ||
         find("/blocks/$block/connections", 3, wait) { it.optLong("id") == channel } != null
-    suspend fun sameOriginal(block: Block, size: Long, local: () -> InputStream): Boolean = withContext(Dispatchers.IO) {
-        if (BuildConfig.DEMO) return@withContext true
+    suspend fun sameOriginal(block: Block, size: Long, local: () -> InputStream, onProgress: (Long) -> Unit = {}): Boolean = withContext(Dispatchers.IO) {
+        if (BuildConfig.DEMO) {
+            for (step in 1..10) { delay(120); onProgress(size * step / 10) }
+            return@withContext true
+        }
         val url = block.original ?: return@withContext false
         try {
             val uri = URI(url)
@@ -312,6 +315,7 @@ internal class Arena(private val auth: Auth) {
                 val remote = c.inputStream.buffered(); val left = ByteArray(65536); val right = ByteArray(left.size)
                 remote.use { r -> local().buffered().use { l ->
                     var seen = 0L
+                    var lastProgress = now() - 200
                     while (seen < size) {
                         currentCoroutineContext().ensureActive()
                         val count = minOf(left.size.toLong(), size - seen).toInt()
@@ -322,6 +326,7 @@ internal class Arena(private val auth: Auth) {
                         }
                         if (!fill(l, left) || !fill(r, right) || (0 until count).any { left[it] != right[it] }) return@withContext false
                         seen += count
+                        if (seen == size || now() - lastProgress >= 150) { lastProgress = now(); onProgress(seen) }
                     }
                     l.read() == -1 && r.read() == -1
                 } }

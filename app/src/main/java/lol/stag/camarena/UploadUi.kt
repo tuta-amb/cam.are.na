@@ -198,12 +198,15 @@ private fun duration(ms: Long): String {
                 val p = (sending.bytes.toDouble() / m.bytes.coerceAtLeast(1)).toFloat().coerceIn(0f,1f)
                 val fileSize = if (m.bytes < 1L shl 20) "${sending.bytes / 1024} / ${m.bytes / 1024} KiB" else
                     String.format(Locale.ROOT, "%.1f / %.1f MiB", sending.bytes / MIB_D, m.bytes / MIB_D)
-                Text(fileSize, Modifier.align(Alignment.End).padding(top = 6.dp, bottom = 4.dp), fontSize = 12.sp)
+                if (sending.checking) Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 5.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Checking original", color = MaterialTheme.colorScheme.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    Text(fileSize, fontSize = 12.sp)
+                } else Text(fileSize, Modifier.align(Alignment.End).padding(top = 6.dp, bottom = 4.dp), fontSize = 12.sp)
                 if (sending.waiting || sending.finishing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(when { sending.waiting -> "Waiting for Are.na"; sending.finishing -> "Saving to Are.na"; else -> "${(p*100).toInt()}%" }, fontSize = 12.sp)
-                    if (!sending.waiting && !sending.finishing) Text(String.format(Locale.ROOT, "%.1f MiB/s", sending.speed / MIB_D), fontSize = 12.sp)
+                    if (sending.checking) { Spacer(Modifier.weight(1f)); Text("${(p*100).toInt()}%", fontSize = 12.sp) } else Text(when { sending.waiting -> "Waiting for Are.na"; sending.finishing -> "Saving to Are.na"; else -> "${(p*100).toInt()}%" }, fontSize = 12.sp)
+                    if (!sending.waiting && !sending.finishing && !sending.checking) Text(String.format(Locale.ROOT, "%.1f MiB/s", sending.speed / MIB_D), fontSize = 12.sp)
                 }
             }
         }

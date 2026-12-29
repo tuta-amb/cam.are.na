@@ -159,9 +159,9 @@ private fun duration(ms: Long): String {
             StatRow("${completed.size}" to "uploaded", sizeText(bytes) to "total")
             StatRow(duration(batch.elapsed) to "time", String.format(Locale.ROOT, "%.1f MiB/s", bytes / MIB_D * 1000 / elapsed) to "average")
             StatRow("$big" to "too large", "$failures" to "failed")
-            if (unsure > 0) Text("$unsure unconfirmed. Checking again won't upload them twice.",
+            if (unsure > 0) Text("$unsure unconfirmed. Checking won't re-upload.",
                 Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-            if (unverified > 0) Text("Kept $unverified on this device. Couldn't verify the originals in Are.na.", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            if (unverified > 0) Text("$unverified kept on device. Originals couldn't be verified.", Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         }
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if ((retryable > 0 || unsure > 0) && !deleting) TextButton(retry, Modifier.fillMaxWidth()) {
@@ -170,7 +170,7 @@ private fun duration(ms: Long): String {
             Button(open, Modifier.fillMaxWidth().height(54.dp)) { Glyph(R.drawable.ic_open); Spacer(Modifier.width(8.dp)); Text("Open channel") }
             if (deleting) Surface(color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(20.dp)) {
                 Column(Modifier.fillMaxWidth().padding(14.dp)) {
-                    Text("Removing  $removed / $deleteTotal")
+                    Text("Removing $removed / $deleteTotal")
                     LinearProgressIndicator(progress = { removed.toFloat() / deleteTotal.coerceAtLeast(1) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp))
                 }
             } else if (removable) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {

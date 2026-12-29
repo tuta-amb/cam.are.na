@@ -196,9 +196,9 @@ internal class MainActivity : ComponentActivity() {
         LaunchedEffect(callbackResult) {
             when (callbackResult) {
                 "SUCCESS" -> { signedIn = true; profileAttempt++; jobView = true }
-                "EXPIRED" -> fault = "Sign-in expired. Try again."
+                "EXPIRED" -> fault = "Sign-in expired"
                 "CANCELED" -> fault = "Sign-in canceled"
-                "ERROR" -> fault = "Couldn't sign in. Try again."
+                "ERROR" -> fault = "Couldn't sign in"
             }
             app.callbackResult.value = null
         }
@@ -224,7 +224,7 @@ internal class MainActivity : ComponentActivity() {
         LaunchedEffect(sessionIssue) {
             sessionIssue?.let {
                 if (it == 401) { app.auth.clear(); signedIn = false; fault = "Sign in again to resume" }
-                else fault = "Upload paused. Try again."
+                else fault = "Upload paused"
                 app.uploadIssue.value = null
             }
         }
@@ -324,15 +324,15 @@ internal class MainActivity : ComponentActivity() {
                         })
                 }
                 "location" -> AlertDialog(onDismissRequest = { sheet = ""; startTarget = null }, title = { Text("Keep original files") },
-                    text = { Text("Allow photo location access so uploads keep every byte, including GPS if present.") },
+                    text = { Text("Allow photo location access to keep originals, including GPS.") },
                     dismissButton = { TextButton(onClick = { sheet = ""; startTarget = null }) { Text("Cancel") } },
                     confirmButton = { TextButton(onClick = { sheet = if (target == null) "" else "start"; locationPermission.launch(Manifest.permission.ACCESS_MEDIA_LOCATION) }) { Text("Allow") } })
                 "start" -> if (target != null && account != null) AlertDialog(onDismissRequest = { sheet = ""; startTarget = null },
                     title = { Text("Upload to ${target.title}?") }, text = {
                         Column {
                             Text("${selected.size} selected")
-                            if (target.visibility != "private") Text("Others may be able to see this channel. Original files can include GPS.")
-                            if (current != null && entries.any { it.status in setOf(Status.FAILED, Status.UNKNOWN) && !it.removed }) Text("This replaces the previous batch results.")
+                            if (target.visibility != "private") Text("Others may see these files, including GPS if present.")
+                            if (current != null && entries.any { it.status in setOf(Status.FAILED, Status.UNKNOWN) && !it.removed }) Text("Replaces previous batch results")
                         }
                     },
                     dismissButton = { TextButton(onClick = { sheet = ""; startTarget = null }) { Text("Cancel") } }, confirmButton = {
@@ -363,7 +363,7 @@ internal class MainActivity : ComponentActivity() {
                                                 }
                                             }
                                             app.changed()
-                                            fault = if (found > 0) "Found $found earlier uploads. Review the selection." else "Earlier uploads could not be verified. Nothing uploaded."
+                                            fault = if (found > 0) "Found $found earlier uploads. Review the selection." else "Earlier uploads unverified. Nothing uploaded."
                                         }
                                         else -> {
                                             withContext(Dispatchers.IO) { app.db.newBatch(account.id, target, items); app.recent(account.id, target) }

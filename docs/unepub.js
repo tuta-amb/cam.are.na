@@ -127,6 +127,10 @@ async function viewOriginal(blob, name, ext) {
   viewer.hidden = false;
   // The notice takes its own row, so the fitted image gets the height that is left.
   const notice = document.querySelector('#notice');
+  // Safari names this menu item differently. Other iOS browsers carry no "Version/" token.
+  if (navigator.vendor === 'Apple Computer, Inc.' && /Version\/[\d.]+ .*Safari\//.test(navigator.userAgent)) {
+    document.querySelector('#save-label').textContent = 'Download Linked File';
+  }
   notice.hidden = false;
   function updateFit() {
     const noticeHeight = notice.offsetHeight;

@@ -107,8 +107,6 @@ jobs:
         with:
           name: cam-smoke
           path: app/build/outputs/apk/smoke/
-      - name: Install screenshot fixture renderer
-        run: sudo apt-get install -y imagemagick
       - name: Set up KVM permissions
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

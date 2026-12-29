@@ -1,7 +1,6 @@
 """Disposable emulator. Prod opens sign-in; the isolated preview package drives fixture media only."""
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
 import time
@@ -61,22 +60,16 @@ def launch(pkg):
 
 def install_media():
     # Generated pictures only. Re-index the fixture after pushing through ADB.
-    renderer = shutil.which('magick') or shutil.which('convert')
-    assert renderer, 'ImageMagick is required to render fixture photos'
     for i,(folder, name) in enumerate([('DCIM/Camera','PXL_20261210_104819492.PORTRAIT-01.COVER.jpg'),
         ('DCIM/Camera','PXL_20261210_104819492.PORTRAIT-02.ORIGINAL.jpg'), ('DCIM/Camera','PXL_20261210_104901914.MP.jpg'),
         ('DCIM/Camera','PXL_20261210_104920010.jpg'), ('Pictures/Screenshots','Screenshot_20261210-110000.png'),
         ('Pictures/WhatsApp Images','IMG-20261210-WA0001.jpg'), ('Download','holiday.jpg'), ('DCIM/Camera','PXL_20261209_170208114.jpg')]):
-        file = Path('screens') / name
-        colors = ['#996d77-#27364c','#b56d42-#203c68','#81b6af-#162f52','#d9cb85-#43583a','#8270b2-#1f263c','#bf9367-#36515a','#a4ac88-#6b6374','#d7aabc-#585962']
-        subprocess.run([renderer, '-size', '420x420', f'gradient:{colors[i]}', '-fill', '#ffdfa7',
-            '-draw', f'circle {285-i*22},{90+i*12} {321-i*22},{90+i*12}', '-fill', '#173d4d',
-            '-draw', f'polygon 0,420 0,{280-i*6} 140,180 245,310 350,{210+i*4} 420,260 420,420', str(file)], check=True)
+        file = Path('ci/fixtures') / (str(i) + Path(name).suffix)
+        assert file.is_file(), file
         target = f'/sdcard/{folder}/{name}'
         adb('shell', f'mkdir -p "/sdcard/{folder}"')
         adb('push', str(file), target)
         adb('shell', f'am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///storage/emulated/0/{folder.replace(" ", "%20")}/{name}"')
-        file.unlink()
 
 
 adb('shell','wm','dismiss-keyguard')

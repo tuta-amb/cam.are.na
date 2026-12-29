@@ -338,8 +338,8 @@ internal fun addRange(stacks: List<Stack>, from: Int, to: Int): Set<Long> = buil
     val first = start
     val last = end ?: first
     val range = remember(first,last,items,selected) { if (first == null || last == null) emptySet() else items.filter { it.id !in selected && it.date() in first..last }.mapTo(HashSet()) { it.id } }
-    ModalBottomSheet(onDismissRequest = dismiss) {
-        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 14.dp)) {
+    ModalBottomSheet(onDismissRequest = dismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 14.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("From" to first, "To" to end).forEach { (label, day) ->
                     Surface(onClick = { editor = label }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {

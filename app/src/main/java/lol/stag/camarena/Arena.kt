@@ -324,7 +324,7 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
     suspend fun sameOriginal(block: Block, size: Long, local: () -> InputStream, strictNetwork: Boolean = false, onProgress: (Long) -> Unit = {}): Boolean = withContext(Dispatchers.IO) {
         if (BuildConfig.DEMO) {
             if (previewUnavailable.remove(block.id)) return@withContext false
-            delay(2600)
+            delay(4600)
             val stored = File(previewCache, "cam-fixture-${block.id}")
             return@withContext stored.isFile && stored.inputStream().use { remote ->
                 local().use { source -> originalsMatch(source, remote, size, onProgress) }

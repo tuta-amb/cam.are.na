@@ -102,7 +102,7 @@ else:
     node('Collections'); shot('02-collections')
     tap('All'); node('Date range'); shot('03-all')
     tap('Editions'); node('2 total'); shot('04-editions')
-    tap('Collapse editions'); tap('Date range'); node('Previous month'); shot('05-date-range')
+    tap('Collapse editions'); tap('Date range'); node('Previous month'); node('Add'); shot('05-date-range')
     adb('shell','input','keyevent','4')
     labels = ['PXL_20261210_104901914.MP.jpg','PXL_20261210_104920010.jpg']
     for label in labels:

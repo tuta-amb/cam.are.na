@@ -282,7 +282,7 @@ internal class MainActivity : ComponentActivity() {
                 if (BuildConfig.DEMO) Preview.seed(applicationContext)
                 scanMedia(this@MainActivity)
             }; libraryReady = true }
-            catch (e: Exception) { if (e is CancellationException) throw e; fault = "Couldn't open your library"; libraryReady = true }
+            catch (e: Exception) { if (e is CancellationException) throw e; if (BuildConfig.DEMO) android.util.Log.e("CamFormatCheck", "Library failed", e); fault = "Couldn't open your library"; libraryReady = true }
         }
         LaunchedEffect(sessionIssue) {
             sessionIssue?.let {

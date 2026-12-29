@@ -55,13 +55,14 @@ internal object Preview {
             }
         }
         // A format Are.na refuses, shown in the gallery but not selectable.
-        val row = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, "scan.tga")
+        val refused = checkNotNull(resolver.insert(target, ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, "scan.jp2")
             put(MediaStore.MediaColumns.RELATIVE_PATH, "Pictures/Travel/")
-            put(MediaStore.MediaColumns.MIME_TYPE, "image/x-tga")
-        }
-        val uri = checkNotNull(resolver.insert(target, row))
-        checkNotNull(resolver.openOutputStream(uri)).use { out -> context.assets.open("0.jpg").use { it.copyTo(out) } }
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jp2")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }))
+        checkNotNull(resolver.openOutputStream(refused)).use { out -> context.assets.open("0.jpg").use { it.copyTo(out) } }
+        check(resolver.update(refused, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) == 1)
         check(settings.edit().putBoolean("seeded", true).commit())
     }
 

@@ -175,7 +175,7 @@ private fun response(url: String, method: String, token: String? = null, mime: S
 internal data class Ticket(val url: String, val key: String, val mime: String) {
     val source get() = TEMP + key.split('/').joinToString("/") { it.encoded() }
 }
-internal data class Block(val id: Long, val state: String, val type: String, val original: String? = null)
+internal data class Block(val id: Long, val state: String, val type: String, val original: String? = null, val hasCover: Boolean = false)
 internal fun parseBlock(o: JSONObject): Block {
     val type = o.getString("type")
     val original = when (type) {
@@ -183,7 +183,7 @@ internal fun parseBlock(o: JSONObject): Block {
         "Attachment" -> o.optJSONObject("attachment")?.stringOrNull("url")
         else -> null
     }
-    return Block(o.getLong("id"), o.getString("state"), type, original)
+    return Block(o.getLong("id"), o.getString("state"), type, original, o.optJSONObject("image")?.stringOrNull("src") != null)
 }
 
 internal class Arena(private val auth: Auth, private val previewCache: File) {
@@ -272,12 +272,12 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
     private fun demoChannels() = listOf(Channel(101, "Field notes", "field-notes", "alex", 1204, "private"),
         Channel(102, "street", "street", "alex", 342, "public"), Channel(103, "film scans", "film-scans", "alex", 86, "closed"),
         Channel(104, "skies", "skies", "alex", 233, "public"))
-    suspend fun presign(items: List<Media>, onWait: (Long) -> Unit): List<Ticket> {
-        if (BuildConfig.DEMO) return items.map { Ticket("", "cam-fixture-${it.id}", it.uploadMime) }
-        val files = JSONArray(items.map { JSONObject().put("filename", it.uploadName).put("content_type", it.uploadMime) })
-        val list = request("/uploads/presign", JSONObject().put("files", files), onWait, units = items.size).getJSONArray("files")
-        if (list.length() != items.size) throw IOException("Upload could not start")
-        return (0 until list.length()).map { i -> list.getJSONObject(i).let { Ticket(it.getString("upload_url"), it.getString("key"), it.getString("content_type")) } }
+    suspend fun presign(id: Long, name: String, mime: String, onWait: (Long) -> Unit, cover: Boolean = false): Ticket {
+        if (BuildConfig.DEMO) return Ticket("", "cam-fixture-$id" + if (cover) "-cover" else "", mime)
+        val files = JSONArray().put(JSONObject().put("filename", name).put("content_type", mime))
+        val list = request("/uploads/presign", JSONObject().put("files", files), onWait, units = 1).getJSONArray("files")
+        if (list.length() != 1) throw IOException("Upload could not start")
+        return list.getJSONObject(0).let { Ticket(it.getString("upload_url"), it.getString("key"), it.getString("content_type")) }
     }
     /** Returns the milliseconds spent sending the file, without connection setup. */
     suspend fun put(ticket: Ticket, size: Long, read: () -> InputStream, progress: (Long) -> Unit): Long = withContext(Dispatchers.IO) {
@@ -293,13 +293,13 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
         response(ticket.url, "PUT", mime = ticket.mime, stream = read, size = size, progress = progress).sendMs
     }
     suspend fun create(item: Media, channel: Channel, source: String, marker: String, onWait: (Long) -> Unit,
-        beforePost: () -> Unit, refused: () -> Unit): Block =
+        beforePost: () -> Unit, refused: () -> Unit, cover: String? = null): Block =
         if (BuildConfig.DEMO) {
             beforePost()
             if (item.name == "PXL_20261209_170208114.jpg") previewUnavailable.add(item.id)
-            Block(item.id, "available", if (item.video) "Attachment" else "Image")
+            Block(item.id, "available", if (item.video || cover != null) "Attachment" else "Image", hasCover = cover != null)
         } else parseBlock(request("/blocks", JSONObject()
-        .put("value", source).put("title", item.title).put("description", item.description())
+        .put("value", source).put("title", item.title).put("description", item.description()).apply { if (cover != null) put("cover_url", cover) }
         .put("metadata", JSONObject().put("relative_path", item.path).put("cam_upload_id", marker))
         .put("channels", JSONArray().put(JSONObject().put("id", channel.id))), onWait, beforePost = beforePost, refused = refused))
     suspend fun block(id: Long, onWait: (Long) -> Unit) = try {
@@ -324,11 +324,16 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
     }
     suspend fun connected(block: Long, channel: Long, wait: (Long) -> Unit): Boolean = BuildConfig.DEMO ||
         find("/blocks/$block/connections", 3, wait) { it.optLong("id") == channel } != null
-    suspend fun sameOriginal(block: Block, size: Long, local: () -> InputStream, strictNetwork: Boolean = false, onProgress: (Long) -> Unit = {}): Boolean = withContext(Dispatchers.IO) {
+    suspend fun sameOriginal(block: Block, size: Long, local: () -> InputStream, strictNetwork: Boolean = false, wrapped: WrappedImage? = null, onProgress: (Long) -> Unit = {}): Boolean = withContext(Dispatchers.IO) {
+        var lastProgress = now() - 200
+        val progress: (Long) -> Unit = { seen ->
+            if (seen == size || now() - lastProgress >= 150) { lastProgress = now(); onProgress(seen) }
+        }
         if (BuildConfig.DEMO) {
             if (previewUnavailable.remove(block.id)) return@withContext false
             delay(4600)
             val stored = File(previewCache, "cam-fixture-${block.id}")
+            if (wrapped != null) return@withContext stored.isFile && epubOriginalMatches(stored, wrapped, size, local, progress)
             return@withContext stored.isFile && stored.inputStream().use { remote ->
                 local().use { source -> originalsMatch(source, remote, size, onProgress) }
             }
@@ -346,13 +351,20 @@ internal class Arena(private val auth: Auth, private val previewCache: File) {
             try {
                 val status = c.responseCode
                 if (strictNetwork && (status >= 500 || status == 408 || status == 429)) throw IOException("Original unavailable")
-                if (status != 200 || (c.contentLengthLong >= 0 && c.contentLengthLong != size)) return@withContext false
-                c.inputStream.buffered().use { remote -> local().buffered().use { source ->
-                    var lastProgress = now() - 200
-                    originalsMatch(source, remote, size) { seen ->
-                        if (seen == size || now() - lastProgress >= 150) { lastProgress = now(); onProgress(seen) }
-                    }
-                } }
+                if (status != 200) return@withContext false
+                val length = c.contentLengthLong
+                if (wrapped != null && block.type == "Attachment") {
+                    if (!block.hasCover || length > size + EPUB_OVERHEAD_LIMIT) return@withContext false
+                    val file = File.createTempFile("cam-check-", ".epub", previewCache)
+                    try {
+                        val complete = c.inputStream.buffered().use { copyBounded(it, file, size + EPUB_OVERHEAD_LIMIT) }
+                        complete && epubOriginalMatches(file, wrapped, size, local, progress)
+                    } finally { file.delete() }
+                } else {
+                    // Old in-progress batches may still have a native Are.na image. It is safe only if exact.
+                    if (length >= 0 && length != size) return@withContext false
+                    c.inputStream.buffered().use { remote -> local().buffered().use { originalsMatch(it, remote, size, progress) } }
+                }
             } finally { c.disconnect() }
         } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException || strictNetwork) throw e; false }
     }

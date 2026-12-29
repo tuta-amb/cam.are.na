@@ -49,6 +49,7 @@ private val thumbnailCache = object : LruCache<String, Bitmap>(16 * 1024 * 1024)
     override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
 }
 private val thumbnailIO = Dispatchers.IO.limitedParallelism(3)
+private val wrappedThumbnailIO = Dispatchers.IO.limitedParallelism(1)
 private val dateFormat = DateTimeFormatter.ofPattern("EEE, MMM d, uuuu")
 private val monthFormat = DateTimeFormatter.ofPattern("MMMM uuuu")
 private val warmYellow = Color(0xffffce63)
@@ -74,6 +75,11 @@ private const val ALL = "*"
     val bmp by produceState(thumbnailCache.get(key), key) {
         value = thumbnailCache.get(key) ?: withContext(thumbnailIO) {
             runCatching { resolver.loadThumbnail(Uri.parse(media.uri), Size(pixels, pixels), null) }.getOrNull()
+                .let { thumb -> thumb ?: media.wrapped?.takeIf { it == WrappedImage.JXL || it == WrappedImage.ICO }?.let { kind ->
+                    withContext(wrappedThumbnailIO) {
+                        runCatching { wrappedBitmap(resolver, Uri.parse(media.uri), kind, media.bytes, pixels) }.getOrNull()
+                    }
+                } }
                 ?.also { thumbnailCache.put(key, it) }
         }
     }

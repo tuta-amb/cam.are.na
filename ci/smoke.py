@@ -125,6 +125,11 @@ else:
     launch(pkg)
     labels = ['PXL_20261210_104901914.MP.jpg','PXL_20261210_104920010.jpg']
     node('Camera')
+    formats = adb('logcat', '-d', '-s', 'CamFormatCheck').decode()
+    for ext in ('heic', 'heif', 'avif', 'jxl', 'ico', 'dib.ico'):
+        fixture = 'cover-dib.ico' if ext == 'dib.ico' else f'cover.{ext}'
+        assert f'Verified {fixture}: MediaStore, JPEG, EPUB' in formats, formats
+    assert 'Verified uploaded history and manual recheck' in formats, formats
     if sys.argv[1] == 'preview':
         tap('More'); node('Appearance'); shot('02b-menu')
         assert not menu_has('Photo access'), 'full access must not offer Photo access'

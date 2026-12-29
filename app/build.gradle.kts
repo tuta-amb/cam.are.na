@@ -46,6 +46,8 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.material3:material3")
     implementation("androidx.activity:activity-compose:1.13.1")
+    // JNI is used only to render a JPEG cover from JPEG XL. The app needs no UI dependencies from this library.
+    implementation("io.github.awxkee:jxl-coder:2.6.0") { isTransitive = false }
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
 }

@@ -1,0 +1,56 @@
+package lol.stag.camarena
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+import java.util.zip.ZipFile
+
+class OriginalEpubTest {
+    @Test fun onlyChosenFormatsAreWrapped() {
+        for (kind in WrappedImage.entries) {
+            assertEquals(kind, WrappedImage.of("A.${kind.extension.uppercase()}", "application/octet-stream"))
+            assertEquals(kind, WrappedImage.of("A", kind.mime))
+        }
+        assertEquals(WrappedImage.HEIF, WrappedImage.of("a.hif", "image/heif"))
+        assertEquals(WrappedImage.ICO, WrappedImage.of("an icon", "image/x-icon"))
+        for (name in listOf("a.jpg", "a.png", "a.dng", "a.qoi", "a.jp2", "a.tga", "a.ppm"))
+            assertNull(WrappedImage.of(name, "image/*"))
+    }
+
+    @Test fun archiveIncludesOnlyRequiredBookFilesAndExactOriginal() { runBlocking {
+        val original = ByteArray(150_021) { it.toByte() }
+        val name = "où & <y> \uD83D\uDCF7.ico"
+        val file = File.createTempFile("cam-epub-test", ".epub")
+        try {
+            writeOriginalEpub(file, WrappedImage.ICO, name, original.size.toLong()) { original.inputStream() }
+            assertTrue(file.length() - original.size in 1..2048)
+            ZipFile(file).use { zip ->
+                assertEquals(listOf("mimetype", "original.ico", "META-INF/container.xml", "package.opf", "index.xhtml"),
+                    zip.entries().toList().map { it.name })
+                assertEquals(EPUB_MIME, zip.getInputStream(zip.getEntry("mimetype")).reader().use { it.readText() })
+                assertNull(zip.getEntry("mimetype").extra)
+                val page = zip.getInputStream(zip.getEntry("index.xhtml")).reader().use { it.readText() }
+                assertTrue(page.contains("où &amp; &lt;y&gt; \uD83D\uDCF7.ico"))
+                assertEquals(java.util.zip.ZipEntry.STORED, zip.getEntry("original.ico").method)
+                assertArrayEquals(original, zip.getInputStream(zip.getEntry("original.ico")).use { it.readBytes() })
+                val offset = WrappedImage.ICO.payloadOffset.toInt()
+                assertArrayEquals(original, file.readBytes().copyOfRange(offset, offset + original.size))
+            }
+            assertTrue(epubOriginalMatches(file, WrappedImage.ICO, original.size.toLong(), { original.inputStream() }))
+            assertFalse(epubOriginalMatches(file, WrappedImage.JXL, original.size.toLong(), { original.inputStream() }))
+            assertFalse(epubOriginalMatches(file, WrappedImage.ICO, original.size.toLong(), { original.copyOf(original.size + 1).inputStream() }))
+            original[65_537] = 100
+            assertFalse(epubOriginalMatches(file, WrappedImage.ICO, original.size.toLong(), { original.inputStream() }))
+        } finally { file.delete() }
+    } }
+
+    @Test fun oversizedTransportStopsAtTheBound() { runBlocking {
+        val file = File.createTempFile("cam-epub-limit", ".epub")
+        try {
+            assertTrue(copyBounded(byteArrayOf(1, 2).inputStream(), file, 2))
+            assertFalse(copyBounded(byteArrayOf(1, 2, 3).inputStream(), file, 2))
+            assertArrayEquals(byteArrayOf(1, 2), file.readBytes())
+        } finally { file.delete() }
+    } }
+}

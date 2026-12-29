@@ -23,6 +23,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Semaphore
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.atomic.AtomicInteger
 
 internal enum class Status { QUEUED, BIG, FAILED, SENT, UNKNOWN, RETRY_ALLOWED }
@@ -40,9 +43,9 @@ internal data class CheckResult(val retryable: List<RetryCandidate>, val unable:
 internal data class Removal(val batch: Long, val permanent: Boolean, val total: Int, val done: Int, val skipped: Int, val inflight: Boolean, val request: String = "")
 internal data class Transfer(val id: Long = -1, val bytes: Long = 0, val speed: Double = 0.0, val waiting: Boolean = false, val finishing: Boolean = false, val checking: Boolean = false)
 
-internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqlite", null, 6) {
+internal class JobDb(context: Context, name: String = "library.sqlite") : SQLiteOpenHelper(context, name, null, 7) {
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE uploads (account INTEGER NOT NULL, path TEXT NOT NULL, PRIMARY KEY(account,path))")
+        db.execSQL("CREATE TABLE uploads (account INTEGER NOT NULL, path TEXT NOT NULL, verified INTEGER NOT NULL DEFAULT 1, PRIMARY KEY(account,path))")
         db.execSQL("CREATE TABLE batch (account INTEGER NOT NULL, channel TEXT NOT NULL, started INTEGER NOT NULL, elapsed INTEGER NOT NULL, running INTEGER NOT NULL)")
         db.execSQL("CREATE TABLE queue (id INTEGER PRIMARY KEY, uri TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, taken INTEGER NOT NULL, modified INTEGER NOT NULL, status TEXT NOT NULL, block INTEGER NOT NULL DEFAULT 0, creating INTEGER NOT NULL DEFAULT 0, removed INTEGER NOT NULL DEFAULT 0, marker TEXT NOT NULL DEFAULT '', verified INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0, volume_version TEXT NOT NULL DEFAULT '', generation_added INTEGER NOT NULL DEFAULT 0, send_ms INTEGER NOT NULL DEFAULT 0)")
         createRemoval(db)
@@ -68,6 +71,14 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
             if (oldVersion >= 2) db.execSQL("ALTER TABLE removal ADD COLUMN request TEXT NOT NULL DEFAULT ''")
         }
         if (oldVersion < 6) db.execSQL("ALTER TABLE queue ADD COLUMN send_ms INTEGER NOT NULL DEFAULT 0")
+        if (oldVersion < 7) {
+            db.execSQL("ALTER TABLE uploads ADD COLUMN verified INTEGER NOT NULL DEFAULT 1")
+            // Old history had no provenance. Keep all rows, but stop hiding the identifiable unverified uploads.
+            // Earlier batches are gone and cannot be separated from explicit imports or verified uploads.
+            db.execSQL("""UPDATE uploads SET verified=0 WHERE EXISTS (
+                SELECT 1 FROM batch b JOIN queue q ON rtrim(q.folder, '/') || '/' || q.name = uploads.path
+                WHERE b.account=uploads.account AND q.status='SENT' AND q.verified=0 AND q.block>0 AND q.marker<>'' AND q.removed=0)""")
+        }
     }
     private fun SQLiteDatabase.count(sql: String, vararg args: String) = rawQuery(sql, args).use { c -> c.moveToFirst(); c.getInt(0) }
     fun removal(): Removal? = readableDatabase.rawQuery("SELECT * FROM removal", null).use { c ->
@@ -119,7 +130,7 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
             db.delete("remove_items", null, null); db.delete("removal", null, null)
         }
     }
-    fun paths(account: Long): Set<String> = readableDatabase.query("uploads", arrayOf("path"), "account=?", arrayOf("$account"), null, null, null).use { c ->
+    fun paths(account: Long): Set<String> = readableDatabase.query("uploads", arrayOf("path"), "account=? AND verified=1", arrayOf("$account"), null, null, null).use { c ->
         buildSet { while (c.moveToNext()) add(c.getString(0)) }
     }
     private inline fun tx(op: (SQLiteDatabase) -> Unit) {
@@ -130,11 +141,11 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
     fun importPaths(account: Long, paths: Set<String>): Int {
         var added = 0
         tx { db ->
-            val statement = db.compileStatement("INSERT OR IGNORE INTO uploads VALUES (?, ?)")
-            statement.use {
-                for (path in paths) {
-                    statement.bindLong(1, account); statement.bindString(2, path)
-                    if (statement.executeInsert() != -1L) added++
+            db.compileStatement("INSERT OR REPLACE INTO uploads (account,path,verified) VALUES (?,?,1)").use { insert ->
+                val known = this.paths(account)
+                for (path in paths) if (path !in known) {
+                    insert.bindLong(1, account); insert.bindString(2, path)
+                    if (insert.executeInsert() != -1L) added++
                 }
             }
         }
@@ -172,8 +183,10 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
     fun failed(id: Long, uncertain: Boolean = false) = tx {
         it.execSQL("UPDATE queue SET creating=?, status=? WHERE id=?", arrayOf<Any>(if (uncertain) 1 else 0, if (uncertain) Status.UNKNOWN.name else Status.FAILED.name, id))
     }
+    private fun rememberVerified(db: SQLiteDatabase, account: Long, path: String) =
+        db.execSQL("INSERT OR REPLACE INTO uploads (account,path,verified) VALUES (?,?,1)", arrayOf<Any>(account, path))
     fun success(account: Long, media: Media, verified: Boolean) = tx {
-        it.execSQL("INSERT OR IGNORE INTO uploads VALUES (?, ?)", arrayOf<Any>(account, media.path))
+        if (verified) rememberVerified(it, account, media.path)
         it.execSQL("UPDATE queue SET status='SENT', verified=? WHERE id=?", arrayOf<Any>(if (verified) 1 else 0, media.id))
     }
     fun unconfirmed(account: Long, path: String): Unconfirmed? = readableDatabase.rawQuery(
@@ -192,7 +205,7 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
             // If the previous batch is gone, bytes are the only proof that this local file is the recovered one.
             if (!sameQueuedMedia && !verified) return@tx
             db.execSQL("DELETE FROM ambiguity WHERE account=? AND path=? AND marker=?", arrayOf<Any>(account, media.path, record.marker))
-            db.execSQL("INSERT OR IGNORE INTO uploads VALUES (?, ?)", arrayOf<Any>(account, media.path))
+            if (verified) rememberVerified(db, account, media.path)
             if (queued != null) db.execSQL(
                 "UPDATE queue SET creating=0, status='SENT', block=?, verified=? WHERE marker=?",
                 arrayOf<Any>(block, if (sameQueuedMedia && verified) 1 else 0, record.marker))
@@ -203,8 +216,10 @@ internal class JobDb(context: Context) : SQLiteOpenHelper(context, "library.sqli
     fun recordRecheck(batch: Batch, entry: Entry) = tx { db ->
         if (db.count("SELECT COUNT(*) FROM batch WHERE started=? AND account=? AND running=0", "${batch.started}", "${batch.account}") != 1 ||
             db.count("SELECT COUNT(*) FROM removal") != 0) return@tx
-        db.execSQL("UPDATE queue SET verified=1 WHERE id=? AND block=? AND status='SENT' AND removed=0",
-            arrayOf<Any>(entry.media.id, entry.block))
+        if (db.count("SELECT COUNT(*) FROM queue WHERE id=? AND block=? AND status='SENT' AND removed=0", "${entry.media.id}", "${entry.block}") == 1) {
+            db.execSQL("UPDATE queue SET verified=1 WHERE id=? AND block=?", arrayOf<Any>(entry.media.id, entry.block))
+            rememberVerified(db, batch.account, entry.media.path)
+        }
     }
     fun allowRetry(account: Long, candidates: List<RetryCandidate>) = tx { db ->
         check(db.count("SELECT COUNT(*) FROM batch WHERE running=1") == 0 && db.count("SELECT COUNT(*) FROM removal") == 0)
@@ -237,6 +252,12 @@ internal class CamApp : Application() {
     val background = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val signingIn = MutableStateFlow(false)
     val callbackResult = MutableStateFlow<String?>(null)
+    override fun onCreate() {
+        super.onCreate()
+        // A killed process cannot run the transfer's finally block. Remove only its abandoned scratch files.
+        cacheDir.listFiles()?.filter { it.name.startsWith("cam-send-") || it.name.startsWith("cam-cover-") || it.name.startsWith("cam-check-") }
+            ?.forEach { it.delete() }
+    }
     fun callback(uri: Uri) {
         if (signingIn.value) return
         signingIn.value = true
@@ -250,7 +271,7 @@ internal class CamApp : Application() {
         if (!matchesMedia(this, media)) return false
         val original = { checkNotNull(contentResolver.openInputStream(MediaStore.setRequireOriginal(Uri.parse(media.uri)))) }
         onProgress(media, 0)
-        return arena.sameOriginal(block, media.bytes, original, strictNetwork = true) { onProgress(media, it) } && matchesMedia(this, media)
+        return arena.sameOriginal(block, media.bytes, original, strictNetwork = true, wrapped = media.wrapped) { onProgress(media, it) } && matchesMedia(this, media)
     }
     suspend fun checkFiles(account: Long, files: List<Media>, batch: Batch? = null, onProgress: (Media, Long) -> Unit = { _, _ -> }, onDone: () -> Unit = {}): CheckResult = withContext(Dispatchers.IO) {
         check(arena.me().id == account)
@@ -334,6 +355,18 @@ internal class UploadService : Service() {
         if (done != null && total != null) b.setContentText("$done / $total").setProgress(total, done, false)
         return b.build()
     }
+    private suspend fun sendPart(id: Long, name: String, mime: String, size: Long, read: () -> InputStream,
+        wait: (Long) -> Unit, cover: Boolean = false, progress: (Long) -> Unit): Pair<Ticket, Long> {
+        // Retry an expired cloud ticket once, before a block exists. Each part has its own ticket.
+        var ticket = app.arena.presign(id, name, mime, wait, cover)
+        val time = try { app.arena.put(ticket, size, read, progress) }
+        catch (e: HttpError) {
+            if (e.status !in setOf(400, 403) || !e.storage) throw e
+            ticket = app.arena.presign(id, name, mime, wait, cover)
+            app.arena.put(ticket, size, read, progress)
+        }
+        return ticket to time
+    }
     private suspend fun runBatch() {
         val batch = app.db.batch()?.takeIf { it.running } ?: return
         val me = app.arena.me()
@@ -372,33 +405,49 @@ internal class UploadService : Service() {
                             }
                             else -> {
                                 check(matchesMedia(this@UploadService, m))
-                                val began = SystemClock.elapsedRealtime()
-                                var last = began - 200
                                 show(Transfer(m.id))
-                                suspend fun send(ticket: Ticket) = app.arena.put(ticket, m.bytes, original) { bytes ->
-                                    val now = SystemClock.elapsedRealtime()
-                                    if (bytes == m.bytes || now - last >= 150) {
-                                        last = now
-                                        show(Transfer(m.id, bytes, bytes * 1000.0 / (now - began).coerceAtLeast(1)))
+                                val kind = m.wrapped
+                                val payload = if (kind != null) File.createTempFile("cam-send-", ".epub", cacheDir) else null
+                                var cover: File? = null
+                                val uploaded = try {
+                                    if (payload != null && kind != null) {
+                                        val jpg = File.createTempFile("cam-cover-", ".jpg", cacheDir)
+                                        cover = jpg
+                                        try {
+                                            writeWrappedCover(jpg, contentResolver, MediaStore.setRequireOriginal(Uri.parse(m.uri)), kind, m.bytes, original)
+                                        } catch (e: LinkageError) { throw IOException("Could not load the image decoder", e) }
+                                        writeOriginalEpub(payload, kind, m.name, m.bytes, original)
+                                        check(matchesMedia(this@UploadService, m))
                                     }
+                                    val began = SystemClock.elapsedRealtime()
+                                    var last = began - 200
+                                    val sentPayload = sendPart(m.id, if (payload == null) m.uploadName else m.title + ".epub",
+                                        if (payload == null) m.uploadMime else EPUB_MIME,
+                                        payload?.length() ?: m.bytes, payload?.let { { it.inputStream() } } ?: original, wait) { bytes ->
+                                        val now = SystemClock.elapsedRealtime()
+                                        val shown = bytes.coerceAtMost(m.bytes)
+                                        if (shown == m.bytes || now - last >= 150) {
+                                            last = now
+                                            show(Transfer(m.id, shown, shown * 1000.0 / (now - began).coerceAtLeast(1)))
+                                        }
+                                    }
+                                    val sentCover = cover?.let { jpg ->
+                                        sendPart(m.id, "cover.jpg", "image/jpeg", jpg.length(), { jpg.inputStream() }, wait, cover = true) {}
+                                    }
+                                    app.db.sent(m.id, sentPayload.second + (sentCover?.second ?: 0L))
+                                    sentPayload.first.source to sentCover?.first?.source
+                                } finally {
+                                    payload?.delete()
+                                    cover?.delete()
                                 }
-                                // Fetch immediately before PUT. Retry an expired cloud ticket once, before any block exists.
-                                var ticket = app.arena.presign(listOf(m), wait).single()
-                                val sendMs = try { send(ticket) }
-                                catch (e: HttpError) {
-                                    if (e.status !in setOf(400, 403) || !e.storage) throw e
-                                    ticket = app.arena.presign(listOf(m), wait).single()
-                                    send(ticket)
-                                }
-                                app.db.sent(m.id, sendMs)
                                 currentCoroutineContext().ensureActive()
                                 check(matchesMedia(this@UploadService, m))
                                 show(Transfer(m.id, m.bytes, finishing = true))
                                 sent.complete(Unit)  // bytes are up: the next file may start
                                 val marker = java.util.UUID.randomUUID().toString()
-                                val result = app.arena.create(m, batch.channel, source = ticket.source, marker = marker, onWait = wait,
+                                val result = app.arena.create(m, batch.channel, source = uploaded.first, marker = marker, onWait = wait,
                                     beforePost = { app.db.creating(batch.account, batch.channel.id, m, marker); creating = true },
-                                    refused = { app.db.refused(batch.account, m, marker); creating = false })
+                                    refused = { app.db.refused(batch.account, m, marker); creating = false }, cover = uploaded.second)
                                 app.db.received(batch.account, m, result.id)
                                 blockId = result.id
                                 creating = false
@@ -417,7 +466,7 @@ internal class UploadService : Service() {
                         check(state.state == "available")
                         check(app.arena.connected(state.id, batch.channel.id, wait))
                         show(Transfer(m.id, checking = true))
-                        val verified = matchesMedia(this@UploadService, m) && app.arena.sameOriginal(state, m.bytes, original) {
+                        val verified = matchesMedia(this@UploadService, m) && app.arena.sameOriginal(state, m.bytes, original, wrapped = m.wrapped) {
                             show(Transfer(m.id, it, checking = true))
                         } && matchesMedia(this@UploadService, m)
                         app.db.success(batch.account, m, verified)

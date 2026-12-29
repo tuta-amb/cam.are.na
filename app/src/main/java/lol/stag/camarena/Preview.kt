@@ -3,6 +3,11 @@ package lol.stag.camarena
 import android.content.ContentValues
 import android.content.Context
 import android.provider.MediaStore
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.util.Log
+import java.io.File
+import kotlinx.coroutines.runBlocking
 
 /** Used only by the isolated screenshot package. Production has no fixture assets. */
 internal object Preview {
@@ -11,6 +16,7 @@ internal object Preview {
         if (!BuildConfig.DEMO) return@synchronized
         val settings = context.getSharedPreferences("preview-fixtures", Context.MODE_PRIVATE)
         if (settings.getBoolean("seeded", false)) return@synchronized
+        verifyWrappedFixtures(context)
         val resolver = context.contentResolver
         val target = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         val fixtures = listOf(
@@ -50,4 +56,72 @@ internal object Preview {
         }
         check(settings.edit().putBoolean("seeded", true).commit())
     }
+
+    // No network. Run the production codecs, MediaStore access and verification on emulator fixtures.
+    private fun verifyWrappedFixtures(context: Context) {
+        val resolver = context.contentResolver
+        val table = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val directory = "Pictures/CamFormatCheck/"
+        val tests = listOf("cover.heic", "cover.heif", "cover.avif", "cover.jxl", "cover.ico", "cover-dib.ico")
+        for (name in tests) {
+            val type = checkNotNull(WrappedImage.of(name, ""))
+            val bytes = context.assets.open("wrapped/$name").use { it.readBytes() }
+            val uri = checkNotNull(resolver.insert(table, ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.RELATIVE_PATH, directory)
+                put(MediaStore.MediaColumns.MIME_TYPE, type.mime)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }))
+            val jpg = File.createTempFile("cam-cover-fixture-", ".jpg", context.cacheDir)
+            val epub = File.createTempFile("cam-send-fixture-", ".epub", context.cacheDir)
+            try {
+                checkNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
+                check(resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null) == 1)
+                val media = scanMedia(context).single { it.name == name && it.directory == directory }
+                check(media.wrapped == type && matchesMedia(context, media)) { "Not indexed: $name" }
+                val original = MediaStore.setRequireOriginal(uri)
+                val read = { checkNotNull(resolver.openInputStream(original)) }
+                writeWrappedCover(jpg, resolver, original, type, media.bytes, read)
+                val cover = BitmapFactory.decodeFile(jpg.path)
+                checkNotNull(cover) { "Cover could not be opened: $name" }
+                try {
+                    val pixel = cover.getPixel(cover.width / 4, cover.height / 2)
+                    check(cover.width >= 16 && cover.height >= 16 && Color.green(pixel) > Color.red(pixel)) { "Wrong cover: $name" }
+                } finally { cover.recycle() }
+                runBlocking {
+                    writeOriginalEpub(epub, type, name, media.bytes, read)
+                    check(epubOriginalMatches(epub, type, media.bytes, { bytes.inputStream() })) { "Original changed: $name" }
+                }
+                Log.i("CamFormatCheck", "Verified $name: MediaStore, JPEG, EPUB")
+            } catch (e: Throwable) {
+                Log.e("CamFormatCheck", "Failed $name", e)
+                throw e
+            } finally {
+                jpg.delete(); epub.delete(); resolver.delete(uri, null, null)
+            }
+        }
+        verifyHistory(context)
+    }
+
+    private fun verifyHistory(context: Context) {
+        val name = "preview-history-test.sqlite"
+        val account = 77L
+        val channel = Channel(3, "Fixture", "fixture", "test", 0, "private")
+        val media = Media(1, "content://fixture/1", "DCIM/", "converted.heic", "image/heic", 1, 0, 0)
+        try {
+            JobDb(context, name).use { db ->
+                check(db.importPaths(account, setOf("DCIM/older.jpg")) == 1)
+                db.newBatch(account, channel, listOf(media))
+                db.creating(account, channel.id, media, "marker")
+                db.received(account, media, 18)
+                db.success(account, media, false)
+                db.finish(0)
+                check(media.path !in db.paths(account) && !db.entries().single().verified)
+                db.recordRecheck(checkNotNull(db.batch()), db.entries().single())
+                check(db.paths(account) == setOf(media.path, "DCIM/older.jpg") && db.entries().single().verified)
+            }
+            Log.i("CamFormatCheck", "Verified uploaded history and manual recheck")
+        } finally { context.deleteDatabase(name) }
+    }
+
 }

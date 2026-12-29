@@ -12,7 +12,7 @@ Emulator captures with generated photos, refreshed on each release.
 
 1. Sign in with Are.na and allow access to the photos or videos you want to move.
 2. Open a folder or All. Tap to select a file, long-press and drag or set two endpoints to select a range, or use Date range. Open an editions badge to pick specific files in a stack.
-3. Choose a channel, search your channels, or paste an Are.na channel ID or URL. Confirm the destination before starting the batch.
+3. Choose a channel, search your channels, or paste an Are.na channel ID or URL. Confirm the destination before starting the batch. Files are sent one at a time, and the next one starts while earlier ones are still being checked.
 4. Check the results and open the channel. Trash only offers verified uploads by default; the app compares the downloadable original against the file on the device. The optional skipped/failed-file switches are off by default. Delete forever requires its own confirmation. Android also asks before either removal, unless you allow the optional media management access (offered once; also under Settings > Apps > Special app access).
 
 Images over 25 MiB or videos over 250 MiB are not uploaded. A DNG is uploaded using a `.tiff` filename, without changing the bytes. Uploads request original media, including any GPS stored in the file. If Are.na cannot serve the original bytes, the device file is kept. Check the channel and try a batch of disposable copies before using this for an archive.

@@ -176,3 +176,16 @@ else:
         tap('Choose channel'); tap('Field notes'); tap('Upload')
         tap('Verify 1 file was successful'); node('Verifying'); node('Checking original'); shot('13-verification')
         node('Trash 1 from device'); shot('14-verified-results')
+        # "Allow" opens Android's media management page; coming back without granting still removes as before.
+        tap('Trash 1 from device'); tap('Allow')
+        for _ in range(30):
+            if any('manage media' in n.get('text','').lower() for n in nodes()):
+                break
+            time.sleep(.3)
+        else:
+            shot('failure')
+            raise AssertionError('media management settings did not open')
+        shot('14b-media-settings')
+        adb('shell','input','keyevent','4')
+        node('Don\u2019t allow', 'Don\'t allow', 'Deny'); shot('14c-still-prompts')
+        tap('Don\u2019t allow', 'Don\'t allow', 'Deny')

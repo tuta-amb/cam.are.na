@@ -1,6 +1,7 @@
 """Disposable emulator. Prod opens sign-in; the isolated preview package drives fixture media only."""
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -30,7 +31,7 @@ def point(n):
 
 
 def node(*labels):
-    for _ in range(35):
+    for _ in range(16):
         ns = nodes()
         for n in ns:
             if n.get('text') in labels or n.get('content-desc') in labels:
@@ -40,6 +41,7 @@ def node(*labels):
             if wait is not None:
                 adb('shell', 'input', 'tap', *map(str,point(wait)))
         time.sleep(.3)
+    shot("failure")
     raise AssertionError((labels, [(n.get('text'),n.get('content-desc')) for n in ns]))
 
 
@@ -59,13 +61,15 @@ def launch(pkg):
 
 def install_media():
     # Generated pictures only. Re-index the fixture after pushing through ADB.
+    renderer = shutil.which('magick') or shutil.which('convert')
+    assert renderer, 'ImageMagick is required to render fixture photos'
     for i,(folder, name) in enumerate([('DCIM/Camera','PXL_20261210_104819492.PORTRAIT-01.COVER.jpg'),
         ('DCIM/Camera','PXL_20261210_104819492.PORTRAIT-02.ORIGINAL.jpg'), ('DCIM/Camera','PXL_20261210_104901914.MP.jpg'),
         ('DCIM/Camera','PXL_20261210_104920010.jpg'), ('Pictures/Screenshots','Screenshot_20261210-110000.png'),
         ('Pictures/WhatsApp Images','IMG-20261210-WA0001.jpg'), ('Download','holiday.jpg'), ('DCIM/Camera','PXL_20261209_170208114.jpg')]):
         file = Path('screens') / name
         colors = ['#996d77-#27364c','#b56d42-#203c68','#81b6af-#162f52','#d9cb85-#43583a','#8270b2-#1f263c','#bf9367-#36515a','#a4ac88-#6b6374','#d7aabc-#585962']
-        subprocess.run(['convert', '-size', '420x420', f'gradient:{colors[i]}', '-fill', '#ffdfa7',
+        subprocess.run([renderer, '-size', '420x420', f'gradient:{colors[i]}', '-fill', '#ffdfa7',
             '-draw', f'circle {285-i*22},{90+i*12} {321-i*22},{90+i*12}', '-fill', '#173d4d',
             '-draw', f'polygon 0,420 0,{280-i*6} 140,180 245,310 350,{210+i*4} 420,260 420,420', str(file)], check=True)
         target = f'/sdcard/{folder}/{name}'
@@ -86,6 +90,17 @@ if len(sys.argv) == 1:
     resolution = adb('shell','cmd','package','resolve-activity','--brief','-a','android.intent.action.VIEW','-d',
         'https://tuta-amb.github.io/cam.are.na/oauth-callback','-p',PKG).decode()
     assert 'MainActivity' in resolution, resolution
+    for url, should_handle in (
+        ('cam.are.na://oauth', True),
+        ('cam.are.na://oauth/extra', True),  # manifest dispatches; app then rejects the path
+        ('https://tuta-amb.github.io/cam.are.na/', False),
+        ('https://tuta-amb.github.io/cam.are.na/oauth-callback.html', False),
+    ):
+        actual = adb('shell','cmd','package','resolve-activity','--brief','-a','android.intent.action.VIEW','-d',url,'-p',PKG).decode()
+        assert ('MainActivity' in actual) == should_handle, (url, actual)
+    for url in ('https://tuta-amb.github.io/cam.are.na/oauth-callback?state=unrequested', 'cam.are.na://oauth?state=unrequested'):
+        adb('shell','am','start','-W','-a','android.intent.action.VIEW','-d',url,'-p',PKG)
+        node('Sign in with Are.na')
 else:
     pkg = PKG + '.preview'
     adb('install','-r',str(APK))
@@ -94,7 +109,10 @@ else:
     install_media()
     launch(pkg)
     node('Camera')
-    tap('Appearance'); tap('Dark'); tap('Black (OLED)'); adb('shell','input','keyevent','4')
+    tap('Appearance'); tap('Dark'); node('Black (OLED)')
+    switch = next(n for n in nodes() if n.get('class') == 'android.widget.Switch')
+    adb('shell', 'input', 'tap', *map(str, point(switch)))
+    adb('shell','input','keyevent','4')
     node('Collections'); shot('02-collections')
     tap('All'); node('Date range'); shot('03-all')
     tap('Editions'); node('2 total'); shot('04-editions')
